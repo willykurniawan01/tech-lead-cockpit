@@ -18,7 +18,7 @@
   } from '../lib/tad/progress-report';
   import { loadTaskPeaks, recordTaskPeaks } from '../lib/tad/task-peaks';
   import { boardFilter, matchesJiraStatus, statusOptions } from '../lib/projects/board-filter.svelte';
-  import { drafts, type Draft } from './drafts.svelte';
+  import { drafts, draftTitle, type Draft } from './drafts.svelte';
   import { toasts } from '../components/toast.svelte';
   import { confirmDialog } from '../components/confirm.svelte';
   import {
@@ -166,6 +166,125 @@
     }
   }
 
+  // Story point estimate (Fibonacci): one ticket from its row, or every checked task at once.
+  const FIBONACCI = [1, 2, 3, 5, 8, 13, 21];
+  let spMenu = $state<string | null>(null);
+  let spBusy = $state<Record<string, boolean>>({});
+  /** Which bulk menu the header button opened (both act on the checked tasks). */
+  let batchMenu = $state<'sp' | 'status' | null>(null);
+  let spBatchBusy = $state(false);
+  let statusBatchBusy = $state(false);
+  let statusTargets = $state<{ name: string; ids: Record<string, string> }[]>([]);
+  let statusLoading = $state(false);
+
+  function toggleSpMenu(key: string, e: MouseEvent) {
+    e.stopPropagation();
+    activeJiraMenu = null;
+    spMenu = spMenu === key ? null : key;
+  }
+
+  function mergeStoryPoints(results: { key: string; ok: boolean; points: number | null }[]) {
+    const next = { ...issues };
+    for (const r of results) if (r.ok && next[r.key]) next[r.key] = { ...next[r.key], storyPoints: r.points ?? undefined };
+    issues = next;
+  }
+
+  async function setStoryPoint(key: string, points: number | null) {
+    spMenu = null;
+    spBusy[key] = true;
+    try {
+      const results = await jira.storyPoints([{ key, points }], draftTitle(draft));
+      mergeStoryPoints(results);
+      const failed = results.find((r) => !r.ok);
+      if (failed) toasts.show(`Gagal mengisi ${key}: ${failed.error}`, 'err');
+      else toasts.show(`${key}: story point ${points ?? 'dikosongkan'}.`, 'ok', 3000);
+    } catch (e) {
+      toasts.show((e as Error).message, 'err');
+    } finally {
+      spBusy[key] = false;
+    }
+  }
+
+  async function setStoryPointBatch(points: number | null) {
+    batchMenu = null;
+    const keys = selectedKeys;
+    if (!keys.length) return;
+    const ok = await confirmDialog({
+      title: `Isi story point ${keys.length} tiket?`,
+      message: [`Story point estimate = ${points ?? '(dikosongkan)'} untuk:`, ...keys.slice(0, 15), ...(keys.length > 15 ? [`… dan ${keys.length - 15} lainnya`] : [])].join('\n'),
+      confirmText: 'Isi di Jira',
+    });
+    if (!ok) return;
+    spBatchBusy = true;
+    try {
+      const results = await jira.storyPoints(keys.map((key) => ({ key, points })), draftTitle(draft));
+      mergeStoryPoints(results);
+      const failed = results.filter((r) => !r.ok);
+      if (failed.length) toasts.show(`${results.length - failed.length} tiket diisi, ${failed.length} gagal: ${failed.map((f) => `${f.key} (${f.error})`).join('; ')}`, 'err', 10000);
+      else toasts.show(`${results.length} tiket diisi story point ${points ?? '(kosong)'}.`, 'ok', 4000);
+    } catch (e) {
+      toasts.show((e as Error).message, 'err');
+    } finally {
+      spBatchBusy = false;
+    }
+  }
+
+  /** Statuses reachable from every checked ticket (a status one ticket can't reach is not offered). */
+  async function openStatusBatch(e: MouseEvent) {
+    e.stopPropagation();
+    if (batchMenu === 'status') {
+      batchMenu = null;
+      return;
+    }
+    batchMenu = 'status';
+    const keys = selectedKeys;
+    if (!keys.length) return;
+    statusLoading = true;
+    statusTargets = [];
+    try {
+      const lists = await Promise.all(keys.map((k) => jira.transitions(k).catch(() => [])));
+      const names = [...new Set(lists[0].map((t) => t.to.name))].filter((name) => lists.every((l) => l.some((t) => t.to.name === name)));
+      statusTargets = names.map((name) => ({ name, ids: Object.fromEntries(keys.map((k, i) => [k, lists[i].find((t) => t.to.name === name)!.id])) }));
+    } catch (err) {
+      toasts.show(`Gagal membaca transisi Jira: ${(err as Error).message}`, 'err');
+    } finally {
+      statusLoading = false;
+    }
+  }
+
+  async function setStatusBatch(target: { name: string; ids: Record<string, string> }) {
+    batchMenu = null;
+    const keys = Object.keys(target.ids);
+    if (!keys.length) return;
+    const ok = await confirmDialog({
+      title: `Geser status ${keys.length} tiket ke "${target.name}"?`,
+      message: [`Status tiket berikut dipindahkan ke "${target.name}":`, ...keys.slice(0, 15), ...(keys.length > 15 ? [`… dan ${keys.length - 15} lainnya`] : [])].join('\n'),
+      confirmText: 'Pindahkan di Jira',
+    });
+    if (!ok) return;
+    statusBatchBusy = true;
+    const failed: string[] = [];
+    try {
+      for (const key of keys) {
+        try {
+          // Re-checked server-side: a status that moved meanwhile fails here instead of being forced.
+          await jira.transition(key, target.ids[key], { mrUrl: draft.source?.mrUrl, expectedStatus: issues[key]?.status });
+        } catch (err) {
+          failed.push(`${key} (${(err as Error).message})`);
+        }
+      }
+      const list = await jira.issues(`key in (${keys.join(',')})`, Math.max(keys.length, 25)).catch(() => []);
+      const next = { ...issues };
+      for (const i of list) next[i.key] = i;
+      issues = next;
+      jiraTransitions = {};
+      if (failed.length) toasts.show(`${keys.length - failed.length} tiket dipindahkan ke ${target.name}, ${failed.length} gagal: ${failed.join('; ')}`, 'err', 10000);
+      else toasts.show(`${keys.length} tiket dipindahkan ke ${target.name}.`, 'ok', 4000);
+    } finally {
+      statusBatchBusy = false;
+    }
+  }
+
   // Tasks picked for coding agents.
   let selected = $state<Set<string>>(new Set());
   let agentsOpen = $state(false);
@@ -234,6 +353,8 @@
   // Rencana Scope rows are not in the TAD yet, so only real Development Scope rows count.
   const withoutTicket = $derived(tasksWithoutTicket(draft.markdown).length);
   const selectedTasks = $derived(tasks.filter((t) => selected.has(t.title)));
+  /** Tickets of the checked tasks (the batch story-point target). */
+  const selectedKeys = $derived([...new Set(selectedTasks.flatMap((t) => t.jiraKeys))]);
 
   let issues = $state<Record<string, JiraIssue>>({});
   let mrs = $state<Record<string, MrSummary[]>>({});
@@ -446,7 +567,7 @@
   const stateLabel: Record<MrSummary['state'], string> = { opened: 'open', merged: 'merged', closed: 'closed', locked: 'locked' };
 </script>
 
-<svelte:window onclick={() => { statusMenuOpen = false; activeJiraMenu = null; }} />
+<svelte:window onclick={() => { statusMenuOpen = false; activeJiraMenu = null; spMenu = null; batchMenu = null; }} />
 
 <div class="board view-{boardView}">
   <header class="board-head">
@@ -492,6 +613,39 @@
           <Icon name="jira" size={13} /> Buat tiket Jira ({withoutTicket})
         </button>
       {/if}
+      <div class="jira-status-wrap">
+        <button class="btn btn-sm" onclick={openStatusBatch} disabled={!selectedKeys.length || statusBatchBusy} title="Centang task di tabel dulu: geser status semua tiketnya sekaligus">
+          <Icon name="jira" size={13} /> Geser status{selectedKeys.length ? ` (${selectedKeys.length})` : ''}
+        </button>
+        {#if batchMenu === 'status'}
+          <div class="jira-trans-menu" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
+            <div class="jira-trans-title">Status tujuan:</div>
+            {#if statusLoading}
+              <div class="muted small" style="padding: 4px 6px;">Memuat transisi…</div>
+            {:else if !statusTargets.length}
+              <div class="muted small" style="padding: 4px 6px;">Tidak ada status tujuan yang sama untuk semua tiket tercentang</div>
+            {:else}
+              {#each statusTargets as t (t.name)}
+                <button type="button" class="jira-trans-item" onclick={() => setStatusBatch(t)}><span class="trans-to">{t.name}</span></button>
+              {/each}
+            {/if}
+          </div>
+        {/if}
+      </div>
+      <div class="jira-status-wrap">
+        <button class="btn btn-sm" onclick={(e) => { e.stopPropagation(); batchMenu = batchMenu === 'sp' ? null : 'sp'; }} disabled={!selectedKeys.length || spBatchBusy} title="Centang task di tabel dulu: isi story point estimate (Fibonacci) ke tiketnya">
+          <Icon name="jira" size={13} /> Story point{selectedKeys.length ? ` (${selectedKeys.length})` : ''}
+        </button>
+        {#if batchMenu === 'sp'}
+          <div class="jira-trans-menu" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
+            <div class="jira-trans-title">Fibonacci Story Points:</div>
+            {#each FIBONACCI as n (n)}
+              <button type="button" class="jira-trans-item" onclick={() => setStoryPointBatch(n)}><span class="trans-to">{n}</span></button>
+            {/each}
+            <button type="button" class="jira-trans-item" onclick={() => setStoryPointBatch(null)}><span class="trans-to">Kosongkan</span></button>
+          </div>
+        {/if}
+      </div>
       <button class="btn btn-sm" onclick={() => (agentsOpen = true)} disabled={!selectedTasks.length} title="Centang task di tabel dulu">
         <Icon name="sparkles" size={13} /> Kerjakan dengan agent{selectedTasks.length ? ` (${selectedTasks.length})` : ''}
       </button>
@@ -773,6 +927,27 @@
                               {/if}
                             </div>
                             {#if issue.assignee}<span class="muted small">{issue.assignee.displayName}</span>{/if}
+                            <div class="jira-status-wrap">
+                              <button
+                                type="button"
+                                class="status-btn sp-btn"
+                                onclick={(e) => toggleSpMenu(key, e)}
+                                disabled={spBusy[key]}
+                                title="Story point estimate tiket {key} (Fibonacci)"
+                              >
+                                <span>{spBusy[key] ? 'Menyimpan…' : `SP ${issue.storyPoints ?? '–'}`}</span>
+                                <Icon name="chevron" size={10} />
+                              </button>
+                              {#if spMenu === key}
+                                <div class="jira-trans-menu" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
+                                  <div class="jira-trans-title">Story point {key}:</div>
+                                  {#each FIBONACCI as n (n)}
+                                    <button type="button" class="jira-trans-item" onclick={() => setStoryPoint(key, n)}><span class="trans-to">{n}</span></button>
+                                  {/each}
+                                  <button type="button" class="jira-trans-item" onclick={() => setStoryPoint(key, null)}><span class="trans-to">Kosongkan</span></button>
+                                </div>
+                              {/if}
+                            </div>
                           {:else if loading}
                             <span class="muted small">…</span>
                           {/if}
@@ -1668,6 +1843,10 @@
   .status-btn:hover:not(:disabled) {
     filter: brightness(1.15);
     border-color: rgba(255, 255, 255, 0.15);
+  }
+  .sp-btn {
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
   }
   .jira-trans-menu {
     position: absolute;

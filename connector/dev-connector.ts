@@ -558,6 +558,37 @@ export function connectorMiddleware(env: Env, deps: ConnectorDeps) {
         return send(res, 200, results);
       }
 
+      // Story point estimate (Fibonacci): one batch write, one result per ticket.
+      if (route === 'POST /jira/story-points') {
+        const { cfg: jCfg } = await loadJiraConfig(env);
+        if (!jCfg) throw new JiraError('Jira belum dikonfigurasi.', 503, 'not-configured' as any);
+        const client = new JiraClient(jCfg);
+        const body = await readJson<{ items?: unknown; project?: unknown }>(req, 64 * 1024);
+        const items = (Array.isArray(body.items) ? body.items : [])
+          .map((i) => {
+            const row = i as Record<string, unknown>;
+            const points = row?.points === null || row?.points === '' ? null : Number(row?.points);
+            return { key: String(row?.key ?? ''), points };
+          })
+          .filter((i) => /^[A-Z][A-Z0-9]{1,9}-\d{1,6}$/.test(i.key) && (i.points === null || (Number.isFinite(i.points) && i.points >= 0)))
+          .slice(0, 300);
+        if (!items.length) throw new JiraError('Tidak ada tiket yang bisa diisi story point.', 400, 'bad-request');
+        const results: { key: string; ok: boolean; points: number | null; error?: string }[] = [];
+        for (const i of items) {
+          try {
+            await client.setStoryPoints(i.key, i.points);
+            results.push({ key: i.key, ok: true, points: i.points });
+          } catch (e) {
+            results.push({ key: i.key, ok: false, points: i.points, error: (e as Error).message });
+          }
+        }
+        const ok = results.filter((r) => r.ok).length;
+        await deps
+          .appendAudit({ ts: new Date().toISOString(), action: 'jira.story-points', result: ok === results.length ? 'success' : 'failure', spaceKey: String(body.project ?? '').slice(0, 100), title: `${ok}/${results.length} tiket diisi story point`, attachments: 0, jiraKeys: results.filter((r) => r.ok).map((r) => r.key) })
+          .catch(() => {});
+        return send(res, 200, results);
+      }
+
       if (route === 'GET /jira/users' || route === 'POST /jira/load' || route === 'POST /jira/candidates') {
         const { cfg: jCfg } = await loadJiraConfig(env);
         if (!jCfg) throw new JiraError('Jira belum dikonfigurasi.', 503, 'not-configured' as any);

@@ -67,6 +67,7 @@ sequenceDiagram
 | [`src/tad/WordEditor.svelte`](file:///Users/ridwan/mine/tech-lead-cockpit/src/tad/WordEditor.svelte) | Dual-Mode Editor | Editor dokumen TAD: Mode Dokumen Visual (Word WYSIWYG) dan Mode Kode Markdown, dilengkapi Ribbon Toolbar, Outline navigation, Find/Search, dan real-time `@mention` trigger. |
 | [`src/tad/MentionPicker.svelte`](file:///Users/ridwan/mine/tech-lead-cockpit/src/tad/MentionPicker.svelte) | Autocomplete Mention | Popover saran pengguna Atlassian (@mention) dengan query Jira/Confluence API, filter kandidat lokal dokumen, keyboard navigation, dan floating caret positioning. |
 | [`src/tad/FigmaScreensPanel.svelte`](../../../src/tad/FigmaScreensPanel.svelte) | Ambil Layar Figma | Panel di modal Dokumen Partner & Link Figma: memilih layar dari link Figma, mengambilnya ke workspace AI, thumbnail hasil, tanda desain berubah, ambil ulang, dan hapus. |
+| [`src/tad/TaskBoard.svelte`](../../../src/tad/TaskBoard.svelte) | Task Board | Tabel task Development Scope: status Jira bisa digeser dari barisnya, chip `SP n` untuk **Story point estimate** (Fibonacci) per tiket, aksi massal untuk task yang dicentang (**Geser status (n)** dan **Story point (n)**), MR tertaut, flag perhatian, dan panel agent run. |
 | [`src/lib/tad/validator.ts`](file:///Users/ridwan/mine/tech-lead-cockpit/src/lib/tad/validator.ts) | Core Validator Engine | Memvalidasi integritas dokumen TAD: memastikan setiap item Scope memiliki Detail Task, mencocokkan requirement PRD, dan memeriksa sintaks nama task. |
 | [`src/lib/tad/template.ts`](file:///Users/ridwan/mine/tech-lead-cockpit/src/lib/tad/template.ts) | Template & Section Schema | Mendefinisikan 15 section wajib standar TAD v1, regex parser section, dan skema nama task. |
 | [`src/lib/confluence/storage.ts`](file:///Users/ridwan/mine/tech-lead-cockpit/src/lib/confluence/storage.ts) | Confluence Converter | Mengonversi Markdown TAD menjadi Confluence Storage Format (XHTML): Document Information (1800px), Detail Task 2-kolom (1688px), breakout code macro, Jira macro, serta konversi user mention spans ke `<ac:link><ri:user ri:account-id="..." /></ac:link>`. |
@@ -295,6 +296,24 @@ flowchart TD
   ```
 
 ---
+
+## 🔢 Story Point Estimate (Fibonacci) & Aksi Massal di Task Board
+
+Tabel Task Board menampilkan chip `SP n` di samping tombol status tiket Jira. Klik chip → pilih `1 2 3 5 8 13 21` atau **Kosongkan**; nilainya langsung ditulis ke tiket (satu tiket).
+
+**Aksi massal** memakai checkbox yang sudah ada di kolom paling kiri tabel (checkbox yang sama dipakai "Kerjakan dengan agent"). Begitu ada task tercentang, header menampilkan dua tombol dengan jumlah tiketnya:
+
+| Tombol | Yang terjadi |
+|---|---|
+| **Geser status (n)** | Membaca transisi setiap tiket tercentang (`jira.transitions` per key, paralel), lalu hanya menawarkan status tujuan yang bisa dicapai **semua** tiket. Setelah konfirmasi daftar tiket, tiap tiket dipindahkan dengan `jira.transition` + `expectedStatus` (dicek ulang di server: tiket yang statusnya berubah di tengah jalan gagal, tidak dipaksa). Hasil: toast ringkas + baris tabel disegarkan dari Jira. |
+| **Story point (n)** | Satu request batch `jira.storyPoints` untuk semua tiket tercentang (lihat bagian di bawah). |
+
+Keduanya memakai satu state menu (`batchMenu: 'status' | 'sp' | null`) supaya popover tidak tumpang tindih, dan ditutup oleh klik di luar (`<svelte:window onclick>`). Tidak ada endpoint baru untuk geser status massal: route `POST /jira/transition` yang sudah ada dipanggil per tiket sehingga audit `jira.transition` tetap tercatat per tiket.
+
+- **Field bukan customfield tetap**: setiap site Jira menomori custom field-nya sendiri, jadi `JiraClient.storyPointsFieldId()` membaca `GET /rest/api/{3|2}/field` sekali per `baseUrl` (cache modul) dan memilih field bertipe number bernama `Story point estimate` (fallback: nama apa pun yang mengandung "story point"). Id-nya lalu ikut diambil `searchIssues`/`getIssue` sebagai `storyPoints`, sehingga list menampilkan nilai yang ada tanpa request tambahan.
+- **Jalur tulis**: REST v3 `PUT /rest/api/3/issue/{key}` body `{ "fields": { "customfield_xxxxx": 2 } }` (null = kosongkan). Request GraphQL internal UI Jira (`/gateway/api/graphql/pq/...updateNumberField`) tidak dipakai: butuh cookie sesi browser dan hash operation yang berubah-ubah.
+- **Kontrak endpoint**: `POST /api/connector/jira/story-points` body `{ items: [{ key, points: number | null }], project? }` → array `{ key, ok, points, error? }` per tiket (maks. 300 item, key divalidasi regex). Setiap batch diaudit `jira.story-points`.
+- **Daftar Fibonacci di-hardcode** di UI: field angka Jira tidak menyimpan pilihan nilai, "Fibonacci Story Points" hanya statistik estimasi site, bukan daftar opsi.
 
 ## 🧪 Update TAD dari temuan E2E
 
