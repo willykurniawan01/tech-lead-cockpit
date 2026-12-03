@@ -28,6 +28,8 @@ export interface JiraIssue {
     key: string;
     name: string;
   };
+  /** "Story point estimate" when the issue has one. */
+  storyPoints?: number;
   updated: string;
   url: string;
 }

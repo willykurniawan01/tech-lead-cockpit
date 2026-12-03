@@ -130,6 +130,38 @@ describe('Jira Connector Module', () => {
       expect(issues[0].url).toBe('https://acme.atlassian.net/browse/MP-42');
     });
 
+    it('resolves "Story point estimate" once per site and writes it through REST v3', async () => {
+      const calls: { url: string; init: RequestInit }[] = [];
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ url, init });
+        if (url.endsWith('/field')) {
+          return { ok: true, status: 200, json: async () => [
+            { id: 'customfield_10002', name: 'Story Points', schema: { type: 'number' } },
+            { id: 'customfield_10016', name: 'Story point estimate', schema: { type: 'number' } },
+            { id: 'summary', name: 'Summary', schema: { type: 'string' } },
+          ] };
+        }
+        if (url.includes('/search/jql')) return { ok: true, status: 200, json: async () => ({ issues: [{ key: 'MU-1', fields: { summary: 'x', 'customfield_10016': 5 } }], isLast: true }) };
+        return { ok: true, status: 204, json: async () => ({}) };
+      }));
+
+      const client = new JiraClient(config);
+      await client.setStoryPoints('MU-1', 2);
+      expect(calls[0].url).toBe('https://acme.atlassian.net/rest/api/3/field');
+      expect(calls[1].url).toBe('https://acme.atlassian.net/rest/api/3/issue/MU-1');
+      expect(calls[1].init.method).toBe('PUT');
+      expect(JSON.parse(String(calls[1].init.body))).toEqual({ fields: { customfield_10016: 2 } });
+
+      // Clearing sends null, and the field list is not fetched again for the same site.
+      await client.setStoryPoints('MU-2', null);
+      expect(JSON.parse(String(calls[2].init.body))).toEqual({ fields: { customfield_10016: null } });
+      expect(calls.filter((c) => c.url.endsWith('/field'))).toHaveLength(1);
+
+      const issues = await client.searchIssues('key = MU-1');
+      expect(decodeURIComponent(calls.at(-1)!.url)).toContain('fields=summary,status,issuetype,priority,assignee,project,updated,customfield_10016');
+      expect(issues[0].storyPoints).toBe(5);
+    });
+
     it('throws unauthorized JiraError on 401', async () => {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
         ok: false,

@@ -36,6 +36,8 @@ export interface JiraIssue {
     key: string;
     name: string;
   };
+  /** "Story point estimate" (the site's number field), when the issue has one. */
+  storyPoints?: number;
   updated: string;
   url: string;
 }
@@ -147,6 +149,9 @@ export function textToAdf(text: string): Record<string, unknown> {
   return { type: 'doc', version: 1, content: content.length ? content : [{ type: 'paragraph', content: [] }] };
 }
 
+/** "Story point estimate" field id per Jira site (resolved once, then reused). */
+const storyPointFieldIds = new Map<string, string>();
+
 export class JiraClient {
   constructor(private readonly cfg: JiraConfig) {}
 
@@ -207,16 +212,40 @@ export class JiraClient {
     };
   }
 
+  /**
+   * Id of the "Story point estimate" field. Every Jira site numbers its custom fields differently
+   * (customfield_10016 on one, customfield_10034 on the next), so it is looked up once per site.
+   */
+  private async storyPointsFieldId(): Promise<string | null> {
+    if (storyPointFieldIds.has(this.base)) return storyPointFieldIds.get(this.base)!;
+    const v = this.cfg.flavor === 'cloud' ? 3 : 2;
+    const data = await this.request<any>(`/rest/api/${v}/field`).catch(() => null);
+    const list = (Array.isArray(data) ? data : []).filter((f: any) => f?.schema?.type === 'number' && /story\s*point/i.test(String(f.name ?? '')));
+    const id = (list.find((f: any) => /^story point estimate$/i.test(String(f.name).trim())) ?? list[0])?.id ?? null;
+    if (id) storyPointFieldIds.set(this.base, id);
+    return id;
+  }
+
+  /** Sets (or with null clears) "Story point estimate" — the REST v3 field update, not the UI's GraphQL gateway. */
+  async setStoryPoints(issueKey: string, points: number | null): Promise<void> {
+    const field = await this.storyPointsFieldId();
+    if (!field) throw new JiraError('Field "Story point estimate" tidak ditemukan di Jira ini (cek permission atau setelan field).', 400, 'bad-request');
+    const v = this.cfg.flavor === 'cloud' ? 3 : 2;
+    await this.request<void>(`/rest/api/${v}/issue/${encodeURIComponent(issueKey)}`, { method: 'PUT', body: JSON.stringify({ fields: { [field]: points } }) });
+  }
+
   async searchIssues(jql?: string, maxResults = 25): Promise<JiraIssue[]> {
     const query = jql?.trim() || 'assignee = currentUser() ORDER BY updated DESC';
+    const sp = await this.storyPointsFieldId();
+    const fields = ['summary', 'status', 'issuetype', 'priority', 'assignee', 'project', 'updated', ...(sp ? [sp] : [])].join(',');
     const apiPath = this.cfg.flavor === 'cloud'
       ? // Cloud removed /rest/api/3/search (HTTP 410, CHANGE-2046); /search/jql is its replacement.
-        `/rest/api/3/search/jql?jql=${encodeURIComponent(query)}&maxResults=${maxResults}&fields=summary,status,issuetype,priority,assignee,project,updated`
-      : `/rest/api/2/search?jql=${encodeURIComponent(query)}&maxResults=${maxResults}&fields=summary,status,issuetype,priority,assignee,project,updated`;
+        `/rest/api/3/search/jql?jql=${encodeURIComponent(query)}&maxResults=${maxResults}&fields=${fields}`
+      : `/rest/api/2/search?jql=${encodeURIComponent(query)}&maxResults=${maxResults}&fields=${fields}`;
 
     const data = await this.request<any>(apiPath);
     const issues = data.issues || [];
-    return issues.map((item: any) => this.mapIssue(item));
+    return issues.map((item: any) => this.mapIssue(item, sp));
   }
 
   private mapUser(u: any): JiraUser {
@@ -347,7 +376,7 @@ export class JiraClient {
       : `/rest/api/2/issue/${encodeURIComponent(issueKey)}`;
 
     const data = await this.request<any>(apiPath);
-    const baseIssue = this.mapIssue(data);
+    const baseIssue = this.mapIssue(data, await this.storyPointsFieldId());
 
     let description = '';
     if (typeof data.fields?.description === 'string') {
@@ -400,7 +429,7 @@ export class JiraClient {
     }));
   }
 
-  private mapIssue(item: any): JiraIssue {
+  private mapIssue(item: any, spField?: string | null): JiraIssue {
     const f = item.fields || {};
     return {
       id: item.id,
@@ -422,6 +451,7 @@ export class JiraClient {
           }
         : undefined,
       project: f.project ? { key: f.project.key, name: f.project.name } : undefined,
+      storyPoints: spField && typeof f[spField] === 'number' ? f[spField] : undefined,
       updated: f.updated || new Date().toISOString(),
       url: `${this.base}/browse/${item.key}`,
     };

@@ -59,6 +59,9 @@ export const jira = {
   assignees: (keys: string[]) => post<Record<string, { accountId: string; displayName: string } | null>>('/jira/assignees', { keys }),
   /** Sets assignees in Jira (accountId on Cloud, user name on Data Center); one result per key. */
   assign: (items: { key: string; accountId: string }[], project?: string) => post<{ key: string; ok: boolean; error?: string }[]>('/jira/assign', { items, project }),
+  /** Sets "Story point estimate" per ticket (null clears it); one result per key. */
+  storyPoints: (items: { key: string; points: number | null }[], project?: string) =>
+    post<{ key: string; ok: boolean; points: number | null; error?: string }[]>('/jira/story-points', { items, project }),
   /** Creates one ticket per task; an existing ticket with the same summary is linked instead. */
   createTadTickets: (req: TadTicketRequest) => post<TadTicketResult[]>('/jira/tad-tickets', req),
 };

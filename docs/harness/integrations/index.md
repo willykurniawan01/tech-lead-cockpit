@@ -43,7 +43,7 @@ graph TD
 ### Integrasi Atlassian (Jira & Confluence)
 | File Path | Komponen | Deskripsi & Tanggung Jawab |
 |---|---|---|
-| [`connector/jira.ts`](file:///Users/ridwan/mine/tech-lead-cockpit/connector/jira.ts) | Jira API Client | Mendukung Jira Cloud (Basic Auth + email + API token) dan Jira Data Center (Personal Access Token). Mengambil detail issue, status, transitions, pencarian via JQL, dan pembuatan batch tiket. |
+| [`connector/jira.ts`](file:///Users/ridwan/mine/tech-lead-cockpit/connector/jira.ts) | Jira API Client | Mendukung Jira Cloud (Basic Auth + email + API token) dan Jira Data Center (Personal Access Token). Mengambil detail issue, status, transitions, pencarian via JQL, dan pembuatan batch tiket. Menulis **Story point estimate** lewat REST v3 `PUT /issue/{key}` (id field di-resolve dari `GET /field` sekali per site, cache modul) dan membaca nilainya sebagai `storyPoints` pada hasil pencarian. |
 | [`connector/confluence.ts`](file:///Users/ridwan/mine/tech-lead-cockpit/connector/confluence.ts) | Confluence API Client | Mendukung Confluence Cloud dan Server/DC. Fetch halaman, pencarian space, pembuatan halaman baru, pembaruan konten, upload attachment diagram PNG, dan proteksi konflik versi (HTTP 409). |
 | [`src/lib/jira/client.ts`](file:///Users/ridwan/mine/tech-lead-cockpit/src/lib/jira/client.ts) | Jira Frontend Bridge | Client komunikasi UI ke endpoint `/api/connector/jira/*`. |
 | [`src/lib/confluence/client.ts`](file:///Users/ridwan/mine/tech-lead-cockpit/src/lib/confluence/client.ts) | Confluence Frontend Bridge | Client komunikasi UI ke endpoint `/api/connector/confluence/*`. |
