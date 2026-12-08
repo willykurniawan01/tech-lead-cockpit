@@ -11,6 +11,8 @@ import type {
   PublishResponse,
 } from './api-types';
 import { api, connectorDownMessage } from '../api-base';
+import type { AiSelection } from '../ai/types';
+import type { ChangeExplanation, ExplainRequestBody } from '../tad/change-report';
 
 export class ConnectorRequestError extends Error {
   constructor(
@@ -53,6 +55,9 @@ export const connector = {
   resolveUsers: (names: string[]) => call<Record<string, string>>('/confluence/users/resolve', { method: 'POST', body: JSON.stringify({ names }) }),
   preflight: (req: PreflightRequest) => call<PreflightResponse>('/confluence/preflight', { method: 'POST', body: JSON.stringify(req) }),
   publish: (req: PublishRequest) => call<PublishResponse>('/confluence/publish', { method: 'POST', body: JSON.stringify(req) }),
+  /** AI's explanation of a TAD change report, per task (flow changes) and for the general part. */
+  explainChanges: (req: ExplainRequestBody & { ai?: AiSelection }) =>
+    call<ChangeExplanation>('/confluence/change-explain', { method: 'POST', body: JSON.stringify(req) }),
   generateChangelog: (req: ChangelogRequest) =>
     call<ChangelogResponse>('/confluence/changelog', { method: 'POST', body: JSON.stringify(req) }),
   saveToken: (req: { token: string; baseUrl?: string; email?: string }) =>

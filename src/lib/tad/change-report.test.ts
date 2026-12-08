@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SCOPE_PART, TASK_INTRO, buildChangeReport, changeReportText, detailTaskTitles, readableLine, taskChangeText } from './change-report';
+import { SCOPE_PART, TASK_INTRO, buildChangeReport, changeReportText, detailTaskTitles, explainRequest, readableLine, taskChangeText } from './change-report';
 
 const A = '[BACKEND][CORE-API][ORDER] - Develop Model order';
 const B = '[BACKEND][CORE-API][ORDER] - API Create Order';
@@ -107,7 +107,58 @@ describe('buildChangeReport', () => {
   });
 });
 
+describe('explainRequest', () => {
+  it('sends each task with its changed lines and its Detail Task from both versions', () => {
+    const before = tad();
+    const after = tad({ modelA: '| `id` | uuid |', withB: false, withC: true });
+    const req = explainRequest(buildChangeReport(before, after), before, after, 'TAD - Order');
+    expect(req.title).toBe('TAD - Order');
+    expect(req.tasks.map((t) => [t.title, t.status, Boolean(t.before), Boolean(t.after)])).toEqual([
+      [A, 'berubah', true, true],
+      [C, 'baru', false, true],
+      [B, 'dihapus', true, false],
+    ]);
+    expect(req.tasks[0].changes).toBe('[Model]\n- id · bigint\n+ id · uuid');
+    expect(req.tasks[0].before).toContain('| `id` | bigint |');
+    expect(req.tasks[0].after).toContain('| `id` | uuid |');
+    expect(req.general).toBe('');
+  });
+
+  it('keeps all changed lines, not only the samples', () => {
+    const before = tad();
+    const many = Array.from({ length: 10 }, (_, i) => `| \`c${i}\` | int |`).join('\n');
+    const r = buildChangeReport(before, tad({ modelA: many }));
+    expect(r.tasks[0].parts[0].samples).toHaveLength(4);
+    expect(r.tasks[0].parts[0].lines).toHaveLength(11);
+  });
+});
+
 describe('report text', () => {
+  it('with an AI explanation, says what changed in words and names the parts instead of copying lines', () => {
+    const r = buildChangeReport(tad(), tad({ modelA: '| `id` | uuid |' }));
+    const text = taskChangeText(r.tasks[0], { summary: 'ID jadi UUID.', flow: ['Sebelumnya auto-increment, sekarang dibuat service.'], details: ['Tipe kolom id berubah dari bigint menjadi uuid.'], action: 'Ubah migration.' });
+    expect(text).toBe(
+      [
+        `${A} (ORD-11) — Berubah`,
+        '  ID jadi UUID.',
+        '  Perubahan alur:',
+        '    • Sebelumnya auto-increment, sekarang dibuat service.',
+        '  Rincian perubahan:',
+        '    • Tipe kolom id berubah dari bigint menjadi uuid.',
+        '  Yang perlu dilakukan: Ubah migration.',
+        '  Bagian TAD yang berubah: Model',
+      ].join('\n'),
+    );
+    expect(text).not.toContain('bigint |');
+  });
+
+  it('explains the general part in words too', () => {
+    const r = buildChangeReport(tad(), tad({ arch: 'Pakai queue.' }));
+    const text = changeReportText(r, { title: 'X' }, { tasks: {}, general: 'Gateway lewat queue.', generalDetails: ['Pemanggilan gateway kini asinkron.'] });
+    expect(text).toContain('BAGIAN UMUM (berlaku untuk semua developer)\n\nGateway lewat queue.\nRincian perubahan:\n  • Pemanggilan gateway kini asinkron.\nBagian TAD yang berubah: Development Analysis › Architecture');
+    expect(text).not.toContain('Service memanggil gateway.');
+  });
+
   it('reads as one block per task, grouped by status', () => {
     const r = buildChangeReport(tad(), tad({ modelA: '| `id` | uuid |', withC: true, arch: 'Pakai queue.' }));
     const text = changeReportText(r, { title: 'TAD - Order', baseVersion: 7, date: '2026-12-08' });

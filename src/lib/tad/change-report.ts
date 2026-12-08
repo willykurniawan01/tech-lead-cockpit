@@ -6,7 +6,7 @@
 
 import { lineDiff } from '../diff';
 import { separateGluedHeadings } from '../markdown/glued-headings';
-import { parseScopeTasks } from './task-links';
+import { detailTaskSection, parseScopeTasks } from './task-links';
 import { findSection } from './template';
 
 export interface ChangeLine {
@@ -19,8 +19,10 @@ export interface ChangePart {
   name: string;
   added: number;
   removed: number;
-  /** A few changed lines as readable text, for the report. */
+  /** A few changed lines as readable text, for the chat text. */
   samples: ChangeLine[];
+  /** The changed lines as readable text (up to {@link MAX_LINES}), for the PDF. */
+  lines: ChangeLine[];
 }
 
 export type TaskChangeStatus = 'baru' | 'berubah' | 'dihapus';
@@ -39,6 +41,7 @@ export interface ChangeReport {
 }
 
 export const MAX_SAMPLES = 4;
+export const MAX_LINES = 80;
 const MAX_SAMPLE_CHARS = 160;
 /** Part name for lines right under a task's heading, before its first sub-heading. */
 export const TASK_INTRO = 'Pembuka task';
@@ -140,13 +143,13 @@ function jiraByTask(markdown: string): Map<string, string[]> {
 
 function addTo(parts: Map<string, ChangePart>, name: string, line: ChangeLine): void {
   let p = parts.get(name);
-  if (!p) parts.set(name, (p = { name, added: 0, removed: 0, samples: [] }));
+  if (!p) parts.set(name, (p = { name, added: 0, removed: 0, samples: [], lines: [] }));
   if (line.type === 'add') p.added++;
   else p.removed++;
-  if (p.samples.length < MAX_SAMPLES) {
-    const text = readableLine(line.text);
-    if (text) p.samples.push({ type: line.type, text });
-  }
+  const text = readableLine(line.text);
+  if (!text) return;
+  if (p.samples.length < MAX_SAMPLES) p.samples.push({ type: line.type, text });
+  if (p.lines.length < MAX_LINES) p.lines.push({ type: line.type, text });
 }
 
 /** Compares the baseline TAD with the current one. Format-only differences are not changes. */
@@ -224,7 +227,80 @@ export function buildChangeReport(beforeMarkdown: string, afterMarkdown: string)
   return { tasks, general: [...general.values()] };
 }
 
-const STATUS_LABEL: Record<TaskChangeStatus, string> = { baru: 'Task baru', berubah: 'Berubah', dihapus: 'Dihapus dari TAD' };
+/** AI's explanation of one task's changes, for the developer working on it. */
+export interface TaskExplanation {
+  /** What the change is about, in a sentence or two. */
+  summary: string;
+  /** How the task's flow changed, one step per item ("Sebelumnya …, sekarang …"). */
+  flow: string[];
+  /** The concrete changes in plain words (column, endpoint, value before and after), never Markdown. */
+  details: string[];
+  /** What the developer needs to do or check. */
+  action?: string;
+}
+
+export interface ChangeExplanation {
+  /** Keyed by task title. */
+  tasks: Record<string, TaskExplanation>;
+  /** Changes outside Detail Task, in a few sentences. */
+  general?: string;
+  /** Their concrete changes in plain words. */
+  generalDetails?: string[];
+}
+
+/** One task as sent to the AI: the changed lines and its Detail Task before and after. */
+export interface ExplainTaskInput {
+  title: string;
+  status: TaskChangeStatus;
+  changes: string;
+  before?: string;
+  after?: string;
+}
+
+export interface ExplainRequestBody {
+  title: string;
+  tasks: ExplainTaskInput[];
+  general: string;
+}
+
+const EXPLAIN_DETAIL_CHARS = 5_000;
+const EXPLAIN_CHANGES_CHARS = 4_000;
+const EXPLAIN_TOTAL_CHARS = 80_000;
+
+const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}\n… (dipotong)` : s);
+const changedLines = (parts: ChangePart[]) =>
+  parts.map((p) => [`[${p.name}]`, ...p.lines.map((l) => `${l.type === 'add' ? '+' : '-'} ${l.text}`)].join('\n')).join('\n');
+
+/**
+ * What the AI needs to explain the report: per task the changed lines and its Detail Task in both
+ * versions (the flow is only readable from the whole task). Detail sections are dropped from the
+ * last tasks first when a long TAD would make the prompt too big.
+ */
+export function explainRequest(r: ChangeReport, beforeMarkdown: string, afterMarkdown: string, title: string): ExplainRequestBody {
+  const before = separateGluedHeadings(beforeMarkdown);
+  const after = separateGluedHeadings(afterMarkdown);
+  let budget = EXPLAIN_TOTAL_CHARS;
+  const tasks = r.tasks.map((t): ExplainTaskInput => {
+    const changes = clip(changedLines(t.parts), EXPLAIN_CHANGES_CHARS);
+    const section = (md: string) => {
+      const body = detailTaskSection(md, t.title)?.body.trim();
+      return body ? clip(body, EXPLAIN_DETAIL_CHARS) : undefined;
+    };
+    const item: ExplainTaskInput = { title: t.title, status: t.status, changes };
+    const b = t.status === 'baru' ? undefined : section(before);
+    const a = t.status === 'dihapus' ? undefined : section(after);
+    const size = changes.length + (b?.length ?? 0) + (a?.length ?? 0);
+    if (size <= budget) {
+      if (b) item.before = b;
+      if (a) item.after = a;
+      budget -= size;
+    } else budget -= changes.length;
+    return item;
+  });
+  return { title, tasks, general: clip(changedLines(r.general), EXPLAIN_CHANGES_CHARS) };
+}
+
+export const STATUS_LABEL: Record<TaskChangeStatus, string> = { baru: 'Task baru', berubah: 'Berubah', dihapus: 'Dihapus dari TAD' };
 
 const counts = (p: Pick<ChangePart, 'added' | 'removed'>) => [p.added ? `+${p.added}` : '', p.removed ? `−${p.removed}` : ''].filter(Boolean).join(' / ');
 
@@ -237,11 +313,27 @@ function partLines(p: ChangePart, indent: string): string[] {
   ];
 }
 
+function explanationLines(e: Pick<TaskExplanation, 'summary' | 'flow' | 'details' | 'action'> | undefined, indent = '  '): string[] {
+  if (!e) return [];
+  return [
+    `${indent}${e.summary}`,
+    ...(e.flow.length ? [`${indent}Perubahan alur:`, ...e.flow.map((f) => `${indent}  • ${f}`)] : []),
+    ...(e.details.length ? [`${indent}Rincian perubahan:`, ...e.details.map((f) => `${indent}  • ${f}`)] : []),
+    ...(e.action ? [`${indent}Yang perlu dilakukan: ${e.action}`] : []),
+  ];
+}
+
+/** Where in the TAD something changed, without the changed lines. */
+const partNames = (parts: ChangePart[]) => parts.map((p) => p.name).join(', ');
+
 /** One task's changes as plain text, ready to paste into chat for its developer. */
-export function taskChangeText(t: TaskChange): string {
+export function taskChangeText(t: TaskChange, e?: TaskExplanation): string {
   const head = `${t.title}${t.jiraKeys.length ? ` (${t.jiraKeys.join(', ')})` : ''} — ${STATUS_LABEL[t.status]}`;
-  if (t.status === 'baru') return [head, '  Task baru: baca Detail Task lengkap di TAD.'].join('\n');
-  if (t.status === 'dihapus') return [head, '  Task ini tidak ada lagi di TAD; hentikan pengerjaan dan konfirmasi ke Tech Lead.'].join('\n');
+  const why = explanationLines(e);
+  if (t.status === 'baru') return [head, ...(why.length ? why : ['  Task baru: baca Detail Task lengkap di TAD.'])].join('\n');
+  if (t.status === 'dihapus') return [head, ...why, '  Task ini tidak ada lagi di TAD; hentikan pengerjaan dan konfirmasi ke Tech Lead.'].join('\n');
+  // With an explanation the text stays readable: the raw lines are left to the TAD itself.
+  if (why.length) return [head, ...why, ...(t.parts.length ? [`  Bagian TAD yang berubah: ${partNames(t.parts)}`] : [])].join('\n');
   return [head, ...t.parts.flatMap((p) => partLines(p, '  '))].join('\n');
 }
 
@@ -254,7 +346,7 @@ export interface ChangeReportMeta {
 }
 
 /** The whole report as plain text (reads fine in chat and as Markdown). */
-export function changeReportText(r: ChangeReport, meta: ChangeReportMeta): string {
+export function changeReportText(r: ChangeReport, meta: ChangeReportMeta, e?: ChangeExplanation): string {
   const out = [
     `Perubahan TAD: ${meta.title}`,
     `Dibanding Confluence${meta.baseVersion ? ` v${meta.baseVersion}` : ''} → draft terbaru${meta.date ? ` (${meta.date})` : ''}`,
@@ -264,11 +356,19 @@ export function changeReportText(r: ChangeReport, meta: ChangeReportMeta): strin
   if (!r.tasks.length && !r.general.length) return [...out, 'Tidak ada perubahan isi dibanding versi Confluence.'].join('\n');
   const group = (status: TaskChangeStatus, label: string) => {
     const ts = r.tasks.filter((t) => t.status === status);
-    if (ts.length) out.push(`${label} (${ts.length})`, '', ...ts.flatMap((t) => [taskChangeText(t), '']));
+    if (ts.length) out.push(`${label} (${ts.length})`, '', ...ts.flatMap((t) => [taskChangeText(t, e?.tasks[t.title]), '']));
   };
   group('berubah', 'TASK BERUBAH');
   group('baru', 'TASK BARU');
   group('dihapus', 'TASK DIHAPUS');
-  if (r.general.length) out.push('BAGIAN UMUM (berlaku untuk semua developer)', '', ...r.general.flatMap((p) => partLines(p, '')), '');
+  if (r.general.length) {
+    const why = e?.general || e?.generalDetails?.length ? explanationLines({ summary: e.general ?? '', flow: [], details: e.generalDetails ?? [] }, '').filter(Boolean) : [];
+    out.push(
+      'BAGIAN UMUM (berlaku untuk semua developer)',
+      '',
+      ...(why.length ? [...why, `Bagian TAD yang berubah: ${partNames(r.general)}`] : r.general.flatMap((p) => partLines(p, ''))),
+      '',
+    );
+  }
   return out.join('\n').trimEnd();
 }

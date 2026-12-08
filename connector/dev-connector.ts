@@ -12,6 +12,7 @@ import type {
 import { appendAudit, readAudit } from './audit.ts';
 import { ConfluenceClient, ConfluenceError, type ConfluenceConfig } from './confluence.ts';
 import { generateConfluenceChangelog } from './confluence-changelog.ts';
+import { explainTadChanges, MAX_EXPLAIN_REQUEST_BYTES } from './tad-change-explain.ts';
 import type { StartGeneratorJobRequest } from '../src/lib/generator/types.ts';
 import { generatorJobs, JobConflictError } from './generator-jobs.ts';
 import { listProviders, startProviderRun, terminateProviderProcess } from './ai-providers.ts';
@@ -447,6 +448,15 @@ export function connectorMiddleware(env: Env, deps: ConnectorDeps) {
         }
         qaStoreSynced = syncQaStore();
         return send(res, 200, { ok: true, message: 'Token Confluence berhasil disimpan ke Keychain.' });
+      }
+
+      if (route === 'POST /confluence/change-explain') {
+        const body = await readJson<Parameters<typeof explainTadChanges>[0]>(req, MAX_EXPLAIN_REQUEST_BYTES);
+        try {
+          return send(res, 200, await explainTadChanges(body));
+        } catch (err) {
+          throw new ConfluenceError((err as Error).message, 500, 'upstream');
+        }
       }
 
       if (route === 'POST /confluence/changelog') {

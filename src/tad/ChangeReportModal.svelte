@@ -14,9 +14,21 @@
   import { toasts } from '../components/toast.svelte';
   import { connector } from '../lib/confluence/client';
   import { storageToMarkdown } from '../lib/confluence/storage-to-markdown';
-  import { buildChangeReport, changeReportText, taskChangeText, type ChangePart, type TaskChange, type TaskChangeStatus } from '../lib/tad/change-report';
+  import AiPicker from '../components/AiPicker.svelte';
+  import { loadAiSelection, saveAiSelection } from '../lib/ai/providers.svelte';
+  import type { AiSelection } from '../lib/ai/types';
+  import {
+    buildChangeReport,
+    changeReportText,
+    explainRequest,
+    taskChangeText,
+    type ChangeExplanation,
+    type ChangePart,
+    type TaskChange,
+    type TaskChangeStatus,
+  } from '../lib/tad/change-report';
   import type { Draft } from './drafts.svelte';
-  import { downloadText, fileSlug } from './export';
+  import { downloadBlob, fileSlug } from './export';
 
   let { draft, open = $bindable(false), baseline }: { draft: Draft; open: boolean; baseline?: ReportBaseline } = $props();
 
@@ -29,6 +41,57 @@
   const report = $derived(base ? buildChangeReport(base.markdown, draft.markdown) : null);
   const meta = $derived({ title, baseVersion: base?.version, pageUrl: base?.url ?? draft.confluence.url, date: new Date().toISOString().slice(0, 10) });
   const count = (s: TaskChangeStatus) => report?.tasks.filter((t) => t.status === s).length ?? 0;
+
+  // AI explanation of the flow changes; cleared whenever the report itself changes.
+  let explanation = $state<ChangeExplanation | null>(null);
+  let explaining = $state(false);
+  let explainError = $state('');
+  let makingPdf = $state(false);
+  let ai = $state<AiSelection>(loadAiSelection('generator'));
+  let showAi = $state(false);
+  const hasChanges = $derived(Boolean(report && (report.tasks.length || report.general.length)));
+
+  $effect(() => {
+    void report;
+    untrack(() => {
+      explanation = null;
+      explainError = '';
+    });
+  });
+
+  async function explain(): Promise<ChangeExplanation | null> {
+    if (!report || !base || explaining) return explanation;
+    explaining = true;
+    explainError = '';
+    try {
+      explanation = await connector.explainChanges({ ...explainRequest(report, base.markdown, draft.markdown, title), ai });
+      return explanation;
+    } catch (e) {
+      explainError = `AI gagal menjelaskan perubahan: ${e instanceof Error ? e.message : String(e)}`;
+      return null;
+    } finally {
+      explaining = false;
+    }
+  }
+
+  async function downloadPdf() {
+    if (!report || makingPdf) return;
+    makingPdf = true;
+    try {
+      const e = explanation ?? (await explain());
+      if (!e) {
+        toasts.show('PDF belum dibuat karena penjelasan AI gagal. Coba lagi, atau ganti AI.', 'err', 6000);
+        return;
+      }
+      const { changeReportPdf } = await import('../lib/tad/change-report-pdf');
+      downloadBlob(`${fileSlug(title)}-perubahan-v${base?.version ?? 'confluence'}.pdf`, await changeReportPdf(report, meta, e));
+      toasts.show('PDF laporan perubahan diunduh.', 'ok');
+    } catch (err) {
+      toasts.show(`Gagal membuat PDF: ${err instanceof Error ? err.message : String(err)}`, 'err', 6000);
+    } finally {
+      makingPdf = false;
+    }
+  }
 
   const STATUS: Record<TaskChangeStatus, { label: string; chip: string }> = {
     berubah: { label: 'Berubah', chip: 'chip-warn' },
@@ -75,22 +138,44 @@
   const more = (p: ChangePart) => p.added + p.removed - p.samples.length;
 </script>
 
-{#snippet part(p: ChangePart)}
-  <li>
-    <div class="part-head">
-      <span class="part-name">{p.name}</span>
-      {#if p.added}<span class="add">+{p.added}</span>{/if}
-      {#if p.removed}<span class="del">−{p.removed}</span>{/if}
-    </div>
-    {#if p.samples.length}
-      <div class="samples mono">
-        {#each p.samples as s, i (i)}
-          <div class={s.type}><span class="sign">{sign(s.type)}</span>{s.text}</div>
-        {/each}
-        {#if more(p) > 0}<div class="more">… {more(p)} baris lain</div>{/if}
-      </div>
+{#snippet parts(list: ChangePart[])}
+  <div class="parts">
+    <span class="muted small">Bagian TAD yang berubah:</span>
+    {#each list as p (p.name)}
+      <span class="part-chip">{p.name} {#if p.added}<span class="add">+{p.added}</span>{/if} {#if p.removed}<span class="del">−{p.removed}</span>{/if}</span>
+    {/each}
+  </div>
+  <details class="raw">
+    <summary>Lihat baris asli</summary>
+    {#each list as p (p.name)}
+      {#if p.samples.length}
+        <div class="raw-part">
+          <div class="part-name">{p.name}</div>
+          <div class="samples mono">
+            {#each p.samples as s, i (i)}
+              <div class={s.type}><span class="sign">{sign(s.type)}</span>{s.text}</div>
+            {/each}
+            {#if more(p) > 0}<div class="more">… {more(p)} baris lain</div>{/if}
+          </div>
+        </div>
+      {/if}
+    {/each}
+  </details>
+{/snippet}
+
+{#snippet why(ex: { summary: string; flow: string[]; details: string[]; action?: string })}
+  <div class="why">
+    {#if ex.summary}<p>{ex.summary}</p>{/if}
+    {#if ex.flow.length}
+      <strong>Perubahan alur</strong>
+      <ul class="flow">{#each ex.flow as f, i (i)}<li>{f}</li>{/each}</ul>
     {/if}
-  </li>
+    {#if ex.details.length}
+      <strong>Rincian perubahan</strong>
+      <ul class="flow">{#each ex.details as f, i (i)}<li>{f}</li>{/each}</ul>
+    {/if}
+    {#if ex.action}<p><strong>Yang perlu dilakukan:</strong> {ex.action}</p>{/if}
+  </div>
 {/snippet}
 
 {#snippet task(t: TaskChange)}
@@ -99,16 +184,17 @@
       <span class="chip {STATUS[t.status].chip}">{STATUS[t.status].label}</span>
       <span class="task-title" title={t.title}>{t.title}</span>
       {#each t.jiraKeys as k (k)}<span class="chip">{k}</span>{/each}
-      <button class="btn btn-ghost btn-sm" type="button" title="Salin perubahan task ini saja" onclick={() => copy(taskChangeText(t), 'Perubahan task')}>
+      <button class="btn btn-ghost btn-sm" type="button" title="Salin perubahan task ini saja" onclick={() => copy(taskChangeText(t, explanation?.tasks[t.title]), 'Perubahan task')}>
         <Icon name="copy" size={13} /> Salin
       </button>
     </header>
+    {#if explanation?.tasks[t.title]}{@render why(explanation.tasks[t.title])}{/if}
     {#if t.status === 'baru'}
       <p class="note">Task baru: developer perlu membaca Detail Task lengkap di TAD.</p>
     {:else if t.status === 'dihapus'}
       <p class="note">Task ini tidak ada lagi di TAD.</p>
-    {:else}
-      <ul>{#each t.parts as p (p.name)}{@render part(p)}{/each}</ul>
+    {:else if t.parts.length}
+      {@render parts(t.parts)}
     {/if}
   </section>
 {/snippet}
@@ -120,13 +206,29 @@
     <p class="alert"><Icon name="alert" size={14} /> {error}</p>
   {:else if report}
     <div class="summary">
-      <span>Dibanding <strong>Confluence{base?.version ? ` v${base.version}` : ''}</strong> → draft terbaru</span>
+      <span>Dibanding <strong>Confluence{base?.version ? ` v${base.version}` : ''}</strong> dengan draft terbaru</span>
       <span class="spacer"></span>
       <span class="chip chip-warn">{count('berubah')} berubah</span>
       <span class="chip chip-ok">{count('baru')} baru</span>
       <span class="chip chip-err">{count('dihapus')} dihapus</span>
       <span class="chip">{report.general.length} bagian umum</span>
     </div>
+
+    {#if hasChanges}
+      <div class="ai-bar">
+        <button class="btn btn-sm" class:btn-primary={!explanation} type="button" onclick={explain} disabled={explaining || makingPdf}>
+          {#if explaining}<span class="spin"><Icon name="refresh" size={13} /></span> AI menjelaskan…{:else}<Icon name="sparkles" size={13} /> {explanation ? 'Jelaskan ulang' : 'Jelaskan perubahan alur dengan AI'}{/if}
+        </button>
+        <button class="btn btn-ghost btn-sm" type="button" title="Ganti AI" onclick={() => (showAi = !showAi)} disabled={explaining}>
+          <Icon name="bot" size={13} /> {ai.provider}{ai.model ? ` · ${ai.model}` : ''}
+        </button>
+        <span class="muted small">{explanation ? 'Penjelasan AI tampil di tiap task dan ikut ke PDF.' : 'AI membaca Detail Task versi Confluence dan draft, lalu menjelaskan perubahan alurnya.'}</span>
+      </div>
+      {#if showAi}
+        <div class="ai-pick"><AiPicker value={ai} onchange={(s) => { ai = s; saveAiSelection('generator', s); }} disabled={explaining} /></div>
+      {/if}
+      {#if explainError}<p class="alert"><Icon name="alert" size={14} /> {explainError}</p>{/if}
+    {/if}
 
     {#if !report.tasks.length && !report.general.length}
       <p class="muted">Tidak ada perubahan isi dibanding versi Confluence. Perbedaan format saja (spasi, escape, lebar tabel) tidak dihitung.</p>
@@ -141,7 +243,8 @@
               <span class="chip chip-accent">Umum</span>
               <span class="task-title">Di luar Detail Task: berlaku untuk semua developer</span>
             </header>
-            <ul>{#each report.general as p (p.name)}{@render part(p)}{/each}</ul>
+            {#if explanation?.general || explanation?.generalDetails?.length}{@render why({ summary: explanation.general ?? '', flow: [], details: explanation.generalDetails ?? [] })}{/if}
+            {@render parts(report.general)}
           </section>
         {/if}
       </div>
@@ -149,13 +252,13 @@
   {/if}
 
   {#snippet footer()}
-    <span class="muted small" style="flex:1">Perbedaan format saja tidak dihitung. Hanya beberapa baris contoh per bagian yang ditampilkan.</span>
+    <span class="muted small" style="flex:1">Perbedaan format saja tidak dihitung. Rincian perubahan ditulis AI dalam bahasa biasa.</span>
     <button class="btn" type="button" onclick={() => (open = false)}>Tutup</button>
-    <button class="btn" type="button" disabled={!report} onclick={() => report && downloadText(`${fileSlug(title)}-perubahan.md`, changeReportText(report, meta), 'text/markdown')}>
-      <Icon name="download" /> Unduh
+    <button class="btn" type="button" disabled={!report} onclick={() => report && copy(changeReportText(report, meta, explanation ?? undefined), 'Laporan')}>
+      <Icon name="copy" /> Salin teks
     </button>
-    <button class="btn btn-primary" type="button" disabled={!report} onclick={() => report && copy(changeReportText(report, meta), 'Laporan')}>
-      <Icon name="copy" /> Salin semua
+    <button class="btn btn-primary" type="button" disabled={!hasChanges || makingPdf || explaining} onclick={downloadPdf} title={explanation ? 'Unduh PDF dengan penjelasan AI' : 'AI menjelaskan perubahan dulu, lalu PDF diunduh'}>
+      {#if makingPdf}<span class="spin"><Icon name="refresh" size={14} /></span> {explaining ? 'AI menjelaskan…' : 'Membuat PDF…'}{:else}<Icon name="download" /> Unduh PDF{/if}
     </button>
   {/snippet}
 </Modal>
@@ -269,5 +372,66 @@
   }
   .small {
     font-size: 12px;
+  }
+  .ai-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .ai-pick {
+    margin-bottom: 10px;
+  }
+  .parts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px 0;
+  }
+  .part-chip {
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    font-size: 12px;
+  }
+  .raw {
+    padding: 6px 12px 10px;
+    font-size: 12px;
+  }
+  .raw summary {
+    cursor: pointer;
+    color: var(--text-2);
+  }
+  .raw-part {
+    margin-top: 6px;
+  }
+  .why {
+    margin: 8px 12px 0;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    font-size: 13px;
+  }
+  .why p {
+    margin: 0 0 4px;
+  }
+  .why strong {
+    font-weight: 600;
+  }
+  ul.flow {
+    list-style: disc;
+    padding: 2px 0 4px 20px;
+    gap: 2px;
+  }
+  .spin {
+    display: inline-flex;
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
 </style>
