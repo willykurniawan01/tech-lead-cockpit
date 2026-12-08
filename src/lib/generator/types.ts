@@ -60,4 +60,6 @@ export interface StartGeneratorJobRequest {
   scopeAgreed?: boolean;
   /** The draft is linked to a Confluence page: continue that TAD instead of writing from scratch. */
   existingTad?: boolean;
+  /** Claude CLI only: when Figwright isn't connected, open the Figma links in the user's Chrome. */
+  figmaViaChrome?: boolean;
 }

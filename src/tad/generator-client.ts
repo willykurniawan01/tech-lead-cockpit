@@ -145,12 +145,43 @@ export interface PrdImportResult {
 
 export type StartJobResult = { job: GeneratorJob; alreadyRunning: boolean };
 
+const FIGMA_CHROME_KEY = 'tlc.tad.figmaViaChrome';
+
+/** "Baca Figma lewat Chrome" (Claude CLI): on unless the user turned it off. Applies to every generator run. */
+export function loadFigmaViaChrome(): boolean {
+  try {
+    return localStorage.getItem(FIGMA_CHROME_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+export function saveFigmaViaChrome(on: boolean): void {
+  try {
+    localStorage.setItem(FIGMA_CHROME_KEY, on ? 'on' : 'off');
+  } catch {
+    /* ignore */
+  }
+}
+
+export interface ChromeStatus {
+  extensionInstalled: boolean;
+  chromeRunning: boolean;
+}
+
+export async function fetchChromeStatus(): Promise<ChromeStatus> {
+  const res = await fetch(api('/api/connector/figma/chrome-status'), { headers: HEADERS });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as ChromeStatus;
+}
+
 export async function startGeneratorJob(
   draft: Draft,
   prompt: string,
   ai: AiSelection,
   kind: 'brainstorm' | 'edit' = 'edit',
   tadMarkdownOverride?: string,
+  figmaViaChrome = loadFigmaViaChrome(),
 ): Promise<StartJobResult> {
   const res = await fetch(api('/api/connector/chat/jobs'), {
     method: 'POST',
@@ -168,6 +199,7 @@ export async function startGeneratorJob(
       scopeMarkdown: draft.scopePlan ?? '',
       existingTad: Boolean(draft.confluence?.pageId),
       scopeAgreed: draft.scopeStatus === 'agreed',
+      figmaViaChrome: figmaViaChrome && ai.provider === 'claude',
     }),
   });
   const body = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));

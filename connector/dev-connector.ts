@@ -29,6 +29,7 @@ import { EstimateInputError, EstimateManager } from './estimate/manager.ts';
 import type { EstimateProject, EstimateRequest } from '../src/lib/estimate/types.ts';
 import { deleteDoc, listDocs, saveDoc, unlockDoc, workspaceDir } from './workspace-docs.ts';
 import { FigmaError, FigmaManager, linkMapMarkdown } from './figma.ts';
+import { chromeStatus } from './figma-chrome.ts';
 import { RosterInputError, RosterStore } from './roster/store.ts';
 import { DEFAULT_DAYS, GitActivity } from './roster/git-activity.ts';
 import { ReleaseManager } from './releases/manager.ts';
@@ -1957,6 +1958,7 @@ async function handleFigma(route: string, url: URL, req: IncomingMessage, res: S
   };
   try {
     if (route === 'GET /figma/status') return send(res, 200, await figma.status());
+    if (route === 'GET /figma/chrome-status') return send(res, 200, await chromeStatus());
     if (route === 'POST /figma/save-token') {
       const body = await readJson<{ token?: string }>(req, 16 * 1024);
       const token = String(body.token ?? '').trim();

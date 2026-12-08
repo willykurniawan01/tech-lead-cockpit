@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DEFAULT_AI_SELECTION, isAiSelection } from '../src/lib/ai/types.ts';
 import type { GeneratorJob, GeneratorJobEvent, StartGeneratorJobRequest } from '../src/lib/generator/types.ts';
 import { FIGMA_READ_TOOLS, startProviderRun, terminateProviderProcess, type ProviderRun } from './ai-providers.ts';
+import { FIGMA_CHROME_TOOLS, chromeGuardSettings, writeChromeGuard } from './figma-chrome.ts';
 import { FIGWRIGHT_READ_TOOLS, figwrightMcpConfig } from './figwright.ts';
 import { prepareGeneratorWorkspace, readGeneratorResult } from './generator-runner.ts';
 import { diffSnapshots, resolveServicesRoot, snapshotRepos, type RepoSnapshot } from './services.ts';
@@ -50,7 +51,10 @@ class GeneratorJobs {
   }
 
   /** `mapFigma` writes figma-map/ (structure around each Figma link) before the AI starts. */
-  async start(req: StartGeneratorJobRequest, hooks: { mapFigma?: (draftId: string, links: { title?: string; url: string }[]) => Promise<string[]> } = {}): Promise<GeneratorJob> {
+  async start(
+    req: StartGeneratorJobRequest,
+    hooks: { mapFigma?: (draftId: string, links: { title?: string; url: string }[]) => Promise<string[]>; writeChromeGuard?: () => Promise<string> } = {},
+  ): Promise<GeneratorJob> {
     this.prune();
     const running = this.latestForDraft(req.draftId);
     if (running?.status === 'running') throw new JobConflictError(running);
@@ -85,7 +89,19 @@ class GeneratorJobs {
       const maps = await Promise.race([hooks.mapFigma(req.draftId, links), new Promise<string[]>((r) => setTimeout(() => r([]), 30_000))]).catch(() => [] as string[]);
       if (maps.length) push({ kind: 'info', text: `Peta Figma siap: ${maps.length} link.` });
     }
-    const ws = await prepareGeneratorWorkspace({ ...req, servicesRoot, provider: ai.provider, kind, scopeAgreed: Boolean(req.scopeAgreed) });
+    // Chrome only matters for Figma links, and only Claude CLI can drive the extension.
+    const chrome = req.figmaViaChrome === true && ai.provider === 'claude' && links.length > 0;
+    let chromeSettings: string | undefined;
+    if (chrome) {
+      try {
+        chromeSettings = chromeGuardSettings(await (hooks.writeChromeGuard ?? writeChromeGuard)());
+      } catch {
+        // Without its guard the browser stays off for this run.
+        push({ kind: 'tool-error', text: 'Pengaman Chrome gagal disiapkan; Figma tidak dibaca lewat Chrome di run ini.' });
+      }
+    }
+    const viaChrome = Boolean(chromeSettings);
+    const ws = await prepareGeneratorWorkspace({ ...req, servicesRoot, provider: ai.provider, kind, scopeAgreed: Boolean(req.scopeAgreed), figmaViaChrome: viaChrome });
     const providerLabel = ai.provider === 'claude' ? 'Claude CLI' : ai.provider === 'antigravity' ? 'Antigravity CLI' : ai.provider === '9router' ? '9Router' : 'InferHub';
     push({ kind: 'info', text: `Menjalankan ${providerLabel}${ai.model ? ` (${ai.model})` : ''}…` });
 
@@ -99,7 +115,11 @@ class GeneratorJobs {
         // Figma is read through Figwright (the plugin in the user's Figma app, no API quota), read
         // tools only; the claude.ai Figma connector's read tools stay as a fallback.
         mcpConfig: figwrightMcpConfig(),
-        allowedMcpTools: [...FIGWRIGHT_READ_TOOLS, ...FIGMA_READ_TOOLS],
+        // Chrome (the user's signed-in browser) is the next fallback, kept on figma.com and
+        // read-only by the PreToolUse guard in chromeSettings.
+        allowedMcpTools: [...FIGWRIGHT_READ_TOOLS, ...FIGMA_READ_TOOLS, ...(viaChrome ? FIGMA_CHROME_TOOLS : [])],
+        chrome: viaChrome,
+        settings: chromeSettings,
         resumeSession,
       });
       state.run = run;

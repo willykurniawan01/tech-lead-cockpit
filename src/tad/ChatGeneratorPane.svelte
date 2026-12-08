@@ -13,7 +13,22 @@
   import { renderPreview } from '../lib/markdown/preview';
   import { drafts, type Draft } from './drafts.svelte';
   import { finishGeneratorJob } from './job-delivery';
-  import { ANALYSIS_PROMPT, BRAINSTORM_PROMPT, deleteDoc, fetchServicesInfo, grantAntigravityRead, servicesRootFor, startGeneratorJob, uploadDoc, withPdfPassword, type ServicesInfo } from './generator-client';
+  import {
+    ANALYSIS_PROMPT,
+    BRAINSTORM_PROMPT,
+    deleteDoc,
+    fetchChromeStatus,
+    fetchServicesInfo,
+    grantAntigravityRead,
+    loadFigmaViaChrome,
+    saveFigmaViaChrome,
+    servicesRootFor,
+    startGeneratorJob,
+    uploadDoc,
+    withPdfPassword,
+    type ChromeStatus,
+    type ServicesInfo,
+  } from './generator-client';
 
   let {
     draft,
@@ -59,6 +74,21 @@
       /* ignore */
     }
   }
+
+  // Figma through the user's Chrome (Claude CLI only), the fallback when Figwright isn't connected.
+  let figmaViaChrome = $state(loadFigmaViaChrome());
+  let chrome = $state<ChromeStatus | undefined>();
+  const hasFigmaLinks = $derived(Boolean(draft.figmaLinks?.length || draft.source?.figmaUrl));
+  function setFigmaViaChrome(on: boolean) {
+    figmaViaChrome = on;
+    saveFigmaViaChrome(on);
+  }
+  async function refreshChrome() {
+    chrome = await fetchChromeStatus().catch(() => undefined);
+  }
+  $effect(() => {
+    if (settingsOpen && figmaViaChrome && ai.provider === 'claude' && hasFigmaLinks && !chrome) void refreshChrome();
+  });
 
   let inputPrompt = $state('');
 
@@ -448,6 +478,24 @@
             <input type="checkbox" checked={reviewMode} onchange={(e) => setReviewMode(e.currentTarget.checked)} />
             Review dulu sebelum diterapkan
           </label>
+          {#if ai.provider === 'claude' && hasFigmaLinks}
+            <div class="chrome-row">
+              <label class="review-toggle" title="Bila plugin Figwright belum tersambung, AI membuka link Figma di Chrome kamu (akun Figma yang sudah login, tanpa kuota API). Hanya figma.com dan hanya baca; lebih lambat dan lebih boros token daripada Figwright.">
+                <input type="checkbox" checked={figmaViaChrome} onchange={(e) => setFigmaViaChrome(e.currentTarget.checked)} disabled={running} />
+                Baca Figma lewat Chrome bila Figwright belum tersambung
+              </label>
+              {#if figmaViaChrome}
+                {#if chrome && !chrome.extensionInstalled}
+                  <span class="chrome-status err" title="Pasang ekstensi Claude di Chrome lalu sambungkan ke Claude Code (jalankan claude --chrome sekali)">Ekstensi Claude di Chrome belum terpasang</span>
+                {:else if chrome && !chrome.chromeRunning}
+                  <span class="chrome-status warn">Chrome belum dibuka</span>
+                {:else if chrome}
+                  <span class="chrome-status ok" title="Chrome berjalan dan ekstensi Claude terpasang. Pastikan akun Figma di Chrome bisa membuka file-nya.">Chrome siap</span>
+                {/if}
+                <button class="link-btn" onclick={refreshChrome} title="Cek ulang Chrome dan ekstensinya">Cek</button>
+              {/if}
+            </div>
+          {/if}
           <div class="codebase" class:missing={services && !services.exists}>
             {#if editingRoot}
               <input class="input mono small" bind:value={rootInput} placeholder="~/Code/Services" title="Satu folder berisi semua repo service (satu subfolder per repo); AI hanya memindai repo di folder ini" aria-label="Folder codebase" onkeydown={(e) => e.key === 'Enter' && saveRoot()} />
@@ -1054,6 +1102,40 @@
   .codebase .input {
     flex: 1;
     min-width: 200px;
+  }
+  .chrome-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+  }
+  .chrome-row .review-toggle {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .chrome-status {
+    margin-top: 6px;
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-2);
+  }
+  .chrome-status.ok {
+    background: var(--ok-soft);
+    color: var(--ok);
+  }
+  .chrome-status.warn {
+    background: var(--warn-soft);
+    color: var(--warn);
+  }
+  .chrome-status.err {
+    background: var(--err-soft);
+    color: var(--err);
+  }
+  .chrome-row .link-btn {
+    margin-top: 6px;
+    font-size: 11px;
   }
   .review-toggle {
     display: flex;

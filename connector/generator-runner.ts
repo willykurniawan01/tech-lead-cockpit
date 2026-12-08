@@ -29,6 +29,8 @@ export interface RunChatOptions {
   scopeAgreed?: boolean;
   /** The TAD already exists in Confluence (imported): continue it instead of writing from scratch. */
   existingTad?: boolean;
+  /** Claude CLI run with the Chrome extension and its guard: Figma links may be opened in Chrome. */
+  figmaViaChrome?: boolean;
 }
 
 export interface RunChatResult {
@@ -83,14 +85,27 @@ export function isValidDraftId(id: unknown): id is string {
  * Links Cockpit didn't fetch: Claude may open them with the read-only tools of the user's claude.ai
  * Figma connector when it is connected; otherwise (or for other providers) the link is cited as is.
  */
-export function figmaToolHint(provider: RunChatOptions['provider'], none = false): string {
+export function figmaToolHint(provider: RunChatOptions['provider'], none = false, chrome = false): string {
   const fallback = `cantumkan link-nya pada task UI terkait${none ? ' dan gunakan ekspor layar di docs/ bila ada' : ''}.`;
+  const viaChrome = chrome && provider === 'claude';
   const hint =
     provider !== 'claude'
       ? `kamu tidak bisa membuka Figma; ${fallback}`
-      : `baca lewat Figwright (tool mcp__figwright__*: plugin Figwright di aplikasi Figma desktop user, tanpa kuota API). Urutan: ping → list_files → use_file untuk file yang namanya cocok dengan link → get_design_context dengan URL link atau node-id-nya (node-id 31698-69712 ditulis 31698:69712; detail compact untuk melihat struktur). Bila node hanya judul/label, cari layar di sekitarnya dengan get_metadata/get_pages lalu search_nodes (nama, type FRAME/SECTION) atau get_design_context pada induk/halamannya, lalu lihat layarnya dengan get_screenshot. Figwright hanya untuk membaca; tool tulisnya tidak diizinkan. Bila ping menyatakan plugin belum terhubung atau file belum terbuka, jangan berhenti atau meminta izin: pakai figma/ dan figma-map/ bila ada, tool Figma resmi (get_metadata, get_screenshot) hanya seperlunya karena kuotanya sangat kecil, lalu ${fallback} Sebut di chat layar mana yang belum terverifikasi dan bahwa plugin Figwright perlu dibuka di file itu.`;
+      : `baca lewat Figwright (tool mcp__figwright__*: plugin Figwright di aplikasi Figma desktop user, tanpa kuota API). Urutan: ping → list_files → use_file untuk file yang namanya cocok dengan link → get_design_context dengan URL link atau node-id-nya (node-id 31698-69712 ditulis 31698:69712; detail compact untuk melihat struktur). Bila node hanya judul/label, cari layar di sekitarnya dengan get_metadata/get_pages lalu search_nodes (nama, type FRAME/SECTION) atau get_design_context pada induk/halamannya, lalu lihat layarnya dengan get_screenshot. Figwright hanya untuk membaca; tool tulisnya tidak diizinkan. Bila ping menyatakan plugin belum terhubung atau file belum terbuka, jangan berhenti atau meminta izin: pakai figma/ dan figma-map/ bila ada, ${viaChrome ? `lalu ${FIGMA_CHROME_HINT} Bila Chrome juga tidak bisa dipakai, ` : ''}tool Figma resmi (get_metadata, get_screenshot) hanya seperlunya karena kuotanya sangat kecil, lalu ${fallback} Sebut di chat layar mana yang belum terverifikasi dan bahwa plugin Figwright perlu dibuka di file itu.`;
   // `none`: the hint opens a sentence.
   return none ? hint[0].toUpperCase() + hint.slice(1) : hint;
+}
+
+/**
+ * How to read Figma in the user's Chrome (Claude in Chrome). The canvas is drawn as an image, so
+ * screen text comes from screenshots; the frame list comes from the Layers panel DOM.
+ */
+export const FIGMA_CHROME_HINT =
+  'baca lewat Chrome user (tool mcp__claude-in-chrome__*: akun Figma user sudah login di Chrome, tanpa kuota API). Buka satu tab dengan tabs_create_mcp lalu navigate ke link Figma (pakai tab yang sama untuk link lain). Kanvas Figma digambar sebagai gambar, jadi teks layar dibaca dari screenshot (computer screenshot, zoom untuk teks kecil), bukan dari get_page_text. Daftar frame ada di panel Layers kiri: baca dengan find/read_page, atau javascript_tool yang hanya membaca DOM panel itu (baris [data-testid^="layer-row"] di dalam [data-testid="objects-panel"]; panelnya virtual, gulir kontainer scroll-nya untuk mengambil semua baris). Untuk membuka layar: klik barisnya di panel Layers, tekan shift+2 (zoom ke pilihan), lalu screenshot; node-id frame itu terlihat di URL tab. Chrome hanya untuk membaca: jangan mengetik, drag, double-click, klik kanan, atau mengubah apa pun. Cockpit memblokir halaman selain figma.com dan aksi yang bisa mengubah desain. Tulis hasil bacaan tiap link ke figma-chrome/<fileKey>_<node-id>.md (daftar frame dengan node-id, lalu per layar: judul, field/kolom, filter, aksi, state, dan pesan) supaya run berikutnya tidak perlu membuka ulang, lalu tutup tab dengan tabs_close_mcp. Bila Chrome atau ekstensinya tidak tersambung, atau file tidak bisa dibuka dengan akun itu, sebut di chat.';
+
+/** figma-chrome/: what earlier runs read in Chrome, so the screens aren't opened again. */
+export function figmaChromeNotesLine(files: string[]): string {
+  return `- figma-chrome/: catatan layar Figma yang dibaca lewat Chrome di run sebelumnya (${files.map((f) => `figma-chrome/${f}`).join(', ')}). Pakai sebagai acuan; buka ulang hanya bila user bilang desain berubah atau butuh detail yang belum tercatat.`;
 }
 
 /** figma-map/: the structure around each link, so a link to a title bar still leads to the screens. */
@@ -152,6 +167,8 @@ export async function prepareGeneratorWorkspace(opts: RunChatOptions): Promise<P
   }
   const figmaSets = await readFetchedSets(path.join(workspaceDir, 'figma'));
   const figmaMaps = figma.length ? (await fs.promises.readdir(path.join(workspaceDir, 'figma-map')).catch(() => [] as string[])).filter((n) => n.endsWith('.md')) : [];
+  const figmaChromeNotes = figma.length ? (await fs.promises.readdir(path.join(workspaceDir, 'figma-chrome')).catch(() => [] as string[])).filter((n) => n.endsWith('.md')) : [];
+  if (opts.figmaViaChrome && figma.length) await fs.promises.mkdir(path.join(workspaceDir, 'figma-chrome'), { recursive: true });
   let docs: string[] = [];
   try {
     docs = await fs.promises.readdir(path.join(workspaceDir, 'docs'));
@@ -187,11 +204,12 @@ export async function prepareGeneratorWorkspace(opts: RunChatOptions): Promise<P
       : '- PRD.md: requirement produk (sumber utama).',
     figma.length
       ? figmaSets.length
-        ? `- figma-links.md: link desain Figma. Layar dari link yang sudah diambil ada di figma/ (lihat poin berikut); untuk link lain ${figmaToolHint(opts.provider)}`
-        : `- figma-links.md: link desain Figma. ${figmaToolHint(opts.provider, true)}`
+        ? `- figma-links.md: link desain Figma. Layar dari link yang sudah diambil ada di figma/ (lihat poin berikut); untuk link lain ${figmaToolHint(opts.provider, false, opts.figmaViaChrome)}`
+        : `- figma-links.md: link desain Figma. ${figmaToolHint(opts.provider, true, opts.figmaViaChrome)}`
       : '',
     figmaSets.length ? figmaContextLine(figmaSets, opts.provider) : '',
     figmaMaps.length ? figmaMapLine(figmaMaps, opts.provider) : '',
+    figmaChromeNotes.length ? figmaChromeNotesLine(figmaChromeNotes) : '',
     readableDocs.length ? `- docs/: dokumen pendukung (${readableDocs.join(', ')}), misalnya dokumentasi API partner atau ekspor layar Figma. Baca seluruhnya.` : '',
     encryptedDocs.length
       ? `- PERINGATAN DOKUMEN: File (${encryptedDocs.join(', ')}) di folder docs/ terenkripsi/berproteksi sandi dan tidak dapat dibaca oleh AI. JANGAN membuka atau memanggil tool view_file pada file tersebut karena akan memicu error 400 (INVALID_ARGUMENT). Sampaikan ke user di chat bahwa file tersebut perlu dibuka dengan password lewat menu Dokumen Partner di Cockpit.`

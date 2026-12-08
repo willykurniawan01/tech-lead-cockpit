@@ -348,6 +348,10 @@ export interface ProviderRunOptions {
   allowedMcpTools?: string[];
   /** Extra MCP servers for this run (--mcp-config JSON, e.g. figwrightMcpConfig()). Claude only. */
   mcpConfig?: string;
+  /** Edit runs only (Claude): hand over the Claude in Chrome extension (--chrome). */
+  chrome?: boolean;
+  /** Edit runs only (Claude): extra settings JSON for this run (--settings), e.g. a PreToolUse guard. */
+  settings?: string;
   onEvent?: (e: ProviderEvent) => void;
 }
 
@@ -365,6 +369,11 @@ export function claudeEditArgs(allowedCommands: string[] = [], mcpTools: string[
   const bash = allowedCommands.map((c) => `Bash(${c.replace(/[(),]/g, '')}:*)`);
   const mcp = mcpTools.filter((t) => /^mcp__[\w-]+__[\w-]+$/.test(t));
   return ['--allowedTools', ['Read', 'Glob', 'Grep', 'Edit', 'Write', ...bash, ...mcp].join(','), '--permission-mode', 'acceptEdits'];
+}
+
+/** `--chrome` (Claude in Chrome) and `--settings` for an edit run; nothing when neither is asked for. */
+export function claudeChromeArgs(chrome = false, settings?: string): string[] {
+  return [...(chrome ? ['--chrome'] : []), ...(settings ? ['--settings', settings] : [])];
 }
 
 export { terminate as terminateProviderProcess };
@@ -411,6 +420,7 @@ export function startProviderRun(sel: AiSelection, purpose: RunPurpose, prompt: 
     args.push(...(purpose === 'edit' ? claudeEditArgs(opts.allowedCommands, opts.allowedMcpTools) : ['--tools', '', ...(opts.systemPrompt ? ['--system-prompt', opts.systemPrompt] : [])]));
     // Before the dir args: --mcp-config takes several values, the next --flag ends it.
     if (purpose === 'edit' && opts.mcpConfig) args.push('--mcp-config', opts.mcpConfig);
+    if (purpose === 'edit') args.push(...claudeChromeArgs(opts.chrome, opts.settings));
     if (purpose === 'edit') args.push(...claudeReadOnlyDirArgs(opts.readOnlyDirs ?? [], Boolean(opts.allowedCommands?.length)));
     if (opts.resumeSession) args.push('--resume', opts.resumeSession);
     // Prompt on stdin, then close it: with an open pipe the CLI waits for more input forever.
