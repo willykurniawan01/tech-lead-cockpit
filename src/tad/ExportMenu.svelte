@@ -5,7 +5,7 @@
   import { copyForConfluence, diagramPngs, downloadBlob, downloadText, fileSlug } from './export';
   import type { Draft } from './drafts.svelte';
 
-  let { draft, title }: { draft: Draft; title: string } = $props();
+  let { draft, title, onreport }: { draft: Draft; title: string; /** Opens the change report for developers. */ onreport?: () => void } = $props();
 
   let open = $state(false);
   let busy = $state(false);
@@ -38,7 +38,17 @@
     }
   }
 
-  const items: { icon: IconName; label: string; hint: string; action: () => Promise<string | void> }[] = [
+  const items: { icon: IconName; label: string; hint: string; action: () => Promise<string | void> }[] = $derived([
+    ...(onreport && draft.confluence.pageId
+      ? [
+          {
+            icon: 'list' as IconName,
+            label: 'Laporan perubahan (developer)',
+            hint: 'Perubahan per task dibanding versi Confluence',
+            action: async () => onreport(),
+          },
+        ]
+      : []),
     {
       icon: 'copy',
       label: 'Salin untuk Confluence',
@@ -71,7 +81,7 @@
         return `${diagrams.length} diagram diunduh.`;
       },
     },
-  ];
+  ]);
 </script>
 
 <div class="menu" bind:this={root}>

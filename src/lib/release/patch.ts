@@ -31,7 +31,7 @@ export function fileHunks(before: string | undefined, after: string | undefined)
   let j = 0;
   const diff: PatchLine[] = raw.map((l) => (l.type === 'same' ? { type: 'same', text: a[i++], alt: b[j++] } : l.type === 'del' ? { type: 'del', text: a[i++] } : { type: 'add', text: b[j++] }));
   // A new or deleted file is one change.
-  if (before === undefined || after === undefined) return { diff, hunks: diff.length ? [{ id: 0, start: 0, end: diff.length, section: '', added: b.length, removed: a.length }] : [] };
+  if (before === undefined || after === undefined) return { diff, hunks: diff.length ? [{ id: 0, start: 0, end: diff.length, section: '', trail: [], added: b.length, removed: a.length }] : [] };
   return { diff, hunks: splitBlocks(diff, buildHunks(diff, 1)) };
 }
 
@@ -44,13 +44,13 @@ const indent = (l: string) => l.length - l.trimStart().length;
  */
 function splitBlocks(diff: PatchLine[], hunks: DiffHunk[]): DiffHunk[] {
   const out: DiffHunk[] = [];
-  const push = (start: number, end: number, section: string) => {
+  const push = (start: number, end: number, { section, trail }: Pick<DiffHunk, 'section' | 'trail'>) => {
     const lines = diff.slice(start, end);
-    out.push({ id: out.length, start, end, section, added: lines.filter((l) => l.type === 'add').length, removed: lines.filter((l) => l.type === 'del').length });
+    out.push({ id: out.length, start, end, section, trail, added: lines.filter((l) => l.type === 'add').length, removed: lines.filter((l) => l.type === 'del').length });
   };
   for (const h of hunks) {
     if (diff.slice(h.start, h.end).some((l) => l.type !== 'add')) {
-      push(h.start, h.end, h.section);
+      push(h.start, h.end, h);
       continue;
     }
     let start = h.start;
@@ -59,11 +59,11 @@ function splitBlocks(diff: PatchLine[], hunks: DiffHunk[]): DiffHunk[] {
       const t = diff[i].text;
       const closes = /^[}\])],?;?$/.test(t.trim()) && indent(t) === base;
       if ((closes || !t.trim()) && i + 1 < h.end) {
-        push(start, i + 1, h.section);
+        push(start, i + 1, h);
         start = i + 1;
       }
     }
-    push(start, h.end, h.section);
+    push(start, h.end, h);
   }
   return out;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyHunks, buildHunks, lineDiff, storageToLines } from './diff';
+import { applyHunks, buildHunks, hunkPath, lineDiff, storageToLines } from './diff';
 
 describe('lineDiff', () => {
   it('finds added and removed lines', () => {
@@ -31,6 +31,39 @@ describe('review hunks', () => {
       ['Objective', 1, 1],
       ['Scope', 2, 1],
     ]);
+  });
+
+  it('labels a change with the headings above it, so repeated task sub-headings say which task', () => {
+    const doc = (model: string, ac: string) => [
+      '# TAD',
+      '# Detail Task',
+      '## [BACKEND] - Develop Model A',
+      '#### Model',
+      'kolom a',
+      '#### Acceptance Criteria',
+      'ac a',
+      '## [BACKEND] - Develop Model B',
+      '#### Model',
+      model,
+      '```bash',
+      '# bukan heading',
+      '```',
+      '',
+      '',
+      '#### Acceptance Criteria',
+      ac,
+    ];
+    const hunks = buildHunks(lineDiff(doc('kolom b', 'ac b'), doc('kolom b baru', 'ac b baru')));
+    expect(hunks.map((h) => [h.trail, h.section])).toEqual([
+      [['Detail Task', '[BACKEND] - Develop Model B'], 'Model'],
+      [['Detail Task', '[BACKEND] - Develop Model B'], 'Acceptance Criteria'],
+    ]);
+    expect(hunkPath(hunks[1])).toBe('Detail Task › [BACKEND] - Develop Model B › Acceptance Criteria');
+  });
+
+  it('labels a renamed or added heading with its new place, never the deleted name', () => {
+    const hunks = buildHunks(lineDiff(['# A', '## Lama', 'x', '', '', '', 'y'], ['# A', '## Baru', 'x', '', '', '', 'y', '### Sub', 'z']));
+    expect(hunks.map((h) => hunkPath(h))).toEqual(['A › Baru', 'A › Baru › Sub']);
   });
 
   it('applies only accepted blocks', () => {

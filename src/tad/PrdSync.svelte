@@ -3,12 +3,13 @@
   import Modal from '../components/Modal.svelte';
   import { toasts } from '../components/toast.svelte';
   import { connector } from '../lib/confluence/client';
-  import { buildHunks, lineDiff } from '../lib/diff';
+  import { buildHunks, hunkPath, lineDiff } from '../lib/diff';
   import { trackedHunk } from '../lib/html-diff';
   import { renderPreview } from '../lib/markdown/preview';
   import { extractPageId, fetchPrd, type PrdSource } from '../lib/prd/confluence-prd';
   import { parsePrd } from '../lib/prd/parser';
   import { drafts, type Draft } from './drafts.svelte';
+  import HunkTitle from './HunkTitle.svelte';
   import PreviewPane from './PreviewPane.svelte';
 
   let { draft, onaskai }: { draft: Draft; onaskai: (prompt: string) => void } = $props();
@@ -81,7 +82,7 @@
 
   /** Change summary for the AI: which sections changed and the changed lines themselves. */
   function changePrompt(from: number | undefined, to: number): string {
-    const sections = [...new Set(hunks.map((h) => h.section))];
+    const sections = [...new Set(hunks.map(hunkPath))];
     const changed = diff
       .filter((l) => l.type !== 'same' && l.text.trim())
       .map((l) => `${l.type === 'add' ? '+' : '-'} ${l.text}`)
@@ -110,7 +111,7 @@
     });
     drafts.addChatMessage(draft.id, {
       sender: 'system',
-      text: `PRD diperbarui dari Confluence${from ? ` (v${from} → v${to})` : ` (v${to})`}: ${hunks.length} bagian berubah${hunks.length ? ` (${[...new Set(hunks.map((h) => h.section))].slice(0, 6).join(', ')})` : ''}.`,
+      text: `PRD diperbarui dari Confluence${from ? ` (v${from} → v${to})` : ` (v${to})`}: ${hunks.length} bagian berubah${hunks.length ? ` (${[...new Set(hunks.map(hunkPath))].slice(0, 6).join(', ')})` : ''}.`,
     });
     diffOpen = false;
     toasts.show(`PRD diperbarui ke versi ${to}.`, 'ok');
@@ -178,7 +179,7 @@
       <div class="hunks">
         {#each tracked as t (t.h.id)}
           <section class="hunk">
-            <header>{t.h.section}{#if t.formatOnly}<span class="fmt">format saja</span>{/if}</header>
+            <header><HunkTitle hunk={t.h} />{#if t.formatOnly}<span class="fmt">format saja</span>{/if}</header>
             <PreviewPane html={t.html} embedded />
           </section>
         {/each}

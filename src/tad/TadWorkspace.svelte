@@ -19,6 +19,7 @@
   import { ANALYSIS_PROMPT, BRAINSTORM_PROMPT, GENERATE_FROM_SCOPE_PROMPT, startGeneratorJob, uploadDoc, withPdfPassword, type PrdImportResult } from './generator-client';
   import PublishDialog from './PublishDialog.svelte';
   import RevisionHistoryModal from './RevisionHistoryModal.svelte';
+  import ChangeReportModal from './ChangeReportModal.svelte';
   import ProposalReview from './ProposalReview.svelte';
   import ScopePlanPanel from './ScopePlanPanel.svelte';
   import TadProjectChip from './TadProjectChip.svelte';
@@ -100,6 +101,7 @@
   let issuesOpen = $state(false);
   let chatOpen = $state(false);
   let revisionsOpen = $state(false);
+  let reportOpen = $state(false);
   let reviewOpen = $state(false);
   let docsFigmaOpen = $state(false);
   /** Main area: the TAD itself, or the scope plan agreed during brainstorming. */
@@ -423,7 +425,7 @@
             <Icon name="history" size={14} /> <span>Revisi ({draft.revisions.length})</span>
           </button>
 
-          <ExportMenu {draft} {title} />
+          <ExportMenu {draft} {title} onreport={() => (reportOpen = true)} />
 
           <button class="btn btn-primary" onclick={() => (publishOpen = true)}>
             <Icon name="upload" /> {draft.confluence.pageId ? (draft.confluence.status === 'draft' ? 'Update / Publish Draft' : 'Update Confluence') : 'Publish'}
@@ -505,6 +507,7 @@
 {#if draft}
   <PublishDialog bind:open={publishOpen} {draft} validation={validation} />
   <RevisionHistoryModal bind:open={revisionsOpen} {draft} />
+  {#if reportOpen}<ChangeReportModal bind:open={reportOpen} {draft} />{/if}
   <ProposalReview bind:open={reviewOpen} {draft} />
   <DocsFigmaModal bind:open={docsFigmaOpen} {draft} />
 {/if}

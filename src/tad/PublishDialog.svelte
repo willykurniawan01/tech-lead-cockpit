@@ -7,16 +7,18 @@
   import { connector, ConnectorRequestError } from '../lib/confluence/client';
   import { plainMentionCandidates, toConfluenceStorage, type StorageOptions } from '../lib/confluence/storage';
   import { appendChangeHistoryRow } from '../lib/confluence/changelog';
+  import ChangeReportModal from './ChangeReportModal.svelte';
   import ConfluenceMergeModal from './ConfluenceMergeModal.svelte';
   import JiraTicketsDialog from './JiraTicketsDialog.svelte';
   import { tasksWithoutTicket } from '../lib/tad/tad-tickets';
-  import { buildHunks, lineDiff, storageToLines, type DiffHunk } from '../lib/diff';
+  import { buildHunks, hunkPath, lineDiff, storageToLines, type DiffHunk } from '../lib/diff';
   import { htmlDiff, sameText } from '../lib/html-diff';
   import { renderPreview } from '../lib/markdown/preview';
   import { storageToMarkdown } from '../lib/confluence/storage-to-markdown';
   import type { ValidationResult } from '../lib/tad/validator';
   import { drafts, type Draft } from './drafts.svelte';
   import { copyForConfluence, diagramUploads } from './export';
+  import HunkTitle from './HunkTitle.svelte';
   import PreviewPane from './PreviewPane.svelte';
   import AiPicker from '../components/AiPicker.svelte';
   import { loadAiSelection, saveAiSelection } from '../lib/ai/providers.svelte';
@@ -77,6 +79,7 @@
   const remoteAhead = $derived(Boolean(linkedToDraft && existing && draft.confluence.version && existing.version > draft.confluence.version));
   let overwriteRemote = $state(false);
   let mergeOpen = $state(false);
+  let reportOpen = $state(false);
   const needsConfirmExisting = $derived(Boolean(existing && !linkedToDraft));
 
   const existingMarkdown = $derived.by(() => {
@@ -260,7 +263,7 @@
         const uniqueSections = new Set<string>();
         for (const h of hunks) {
           if (h.section && h.section !== 'Dokumen' && h.section !== 'Prolog') {
-            uniqueSections.add(h.section);
+            uniqueSections.add(hunkPath(h));
           }
         }
         sectionsChanged = Array.from(uniqueSections);
@@ -553,6 +556,11 @@
             </button>
             <button role="tab" aria-selected={tab === 'xml'} class:active={tab === 'xml'} onclick={() => (tab = 'xml')}>Storage format</button>
             <span class="spacer"></span>
+            {#if tab === 'diff' && existingMarkdown && (added > 0 || removed > 0)}
+              <button class="btn btn-ghost btn-sm" type="button" title="Ringkasan perubahan per task untuk dikirim ke developer" onclick={() => (reportOpen = true)}>
+                <Icon name="list" size={13} /> Laporan untuk developer
+              </button>
+            {/if}
             {#if tab === 'diff' && diff && (added > 0 || removed > 0)}
               <div class="view-switch" role="group" aria-label="Tampilan perbandingan">
                 <button class:active={view === 'doc'} aria-pressed={view === 'doc'} onclick={() => (view = 'doc')}>Dokumen</button>
@@ -576,7 +584,7 @@
                       {@const t = tracked.get(h.id)}
                       <section class="hunk">
                         <div class="hunk-head">
-                          <span class="section">{h.section}</span>
+                          <HunkTitle hunk={h} />
                           {#if t?.formatOnly}<span class="fmt">format saja</span>{/if}
                           <span class="add">+{h.added}</span>
                           <span class="del">−{h.removed}</span>
@@ -595,7 +603,7 @@
                     {@const long = lines.length > COLLAPSE_AT && !expanded.has(h.id)}
                     <section class="hunk">
                       <div class="hunk-head">
-                        <span class="section">{h.section}</span>
+                        <HunkTitle hunk={h} />
                         <span class="add">+{h.added}</span>
                         <span class="del">−{h.removed}</span>
                       </div>
@@ -692,6 +700,10 @@
 </Modal>
 
 <JiraTicketsDialog bind:open={ticketsOpen} {draft} />
+
+{#if existing && existingMarkdown}
+  <ChangeReportModal bind:open={reportOpen} {draft} baseline={{ markdown: existingMarkdown, version: existing.version, url: existing.url }} />
+{/if}
 
 <ConfluenceMergeModal
   bind:open={mergeOpen}
@@ -1058,14 +1070,6 @@
     background: var(--surface-2);
     border-bottom: 1px solid var(--border);
     font-size: 12.5px;
-  }
-  .section {
-    flex: 1;
-    min-width: 0;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .fmt {
     padding: 0 6px;

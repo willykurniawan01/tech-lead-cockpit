@@ -62,20 +62,40 @@ export interface DiffHunk {
   end: number;
   /** Nearest Markdown heading at or before the change, for orientation. */
   section: string;
+  /**
+   * The headings above {@link section}, outermost first (e.g. "Detail Task", then the task's
+   * title). In a TAD every task repeats "Model" and "Acceptance Criteria", so the section alone
+   * doesn't say which task changed.
+   */
+  trail: string[];
   added: number;
   removed: number;
+}
+
+/** "Detail Task › <task> › Model": where a hunk sits, for labels and AI prompts. */
+export function hunkPath(h: Pick<DiffHunk, 'section' | 'trail'>): string {
+  return [...h.trail, h.section].join(' › ');
 }
 
 /** Changes separated by fewer than `joinGap` unchanged lines form one reviewable block. */
 export function buildHunks(diff: DiffLine[], joinGap = 3): DiffHunk[] {
   const hunks: DiffHunk[] = [];
-  let lastHeading = '(awal dokumen)';
+  // Open headings of the resulting document, outermost first, each strictly deeper than the last.
+  let open: { level: number; text: string }[] = [];
+  let inFence = false;
   let current: DiffHunk | null = null;
   let gap = 0;
+  const headingOf = (line: DiffLine) => {
+    const m = /^(#{1,6})\s+(.*)$/.exec(line.text);
+    return m && !inFence ? { level: m[1].length, text: m[2].trim() } : null;
+  };
   diff.forEach((line, idx) => {
-    const isHeading = /^#{1,6}\s/.test(line.text);
+    // Deleted lines aren't part of the resulting document, so they don't move the heading trail.
+    const live = line.type !== 'del';
+    const heading = live ? headingOf(line) : null;
+    if (live && /^\s*(```|~~~)/.test(line.text)) inFence = !inFence;
+    if (heading) open = [...open.filter((h) => h.level < heading.level), heading];
     if (line.type === 'same') {
-      if (isHeading) lastHeading = line.text.replace(/^#+\s*/, '');
       if (current) {
         gap++;
         if (gap >= joinGap) {
@@ -85,15 +105,17 @@ export function buildHunks(diff: DiffLine[], joinGap = 3): DiffHunk[] {
       }
       return;
     }
-    if (!current) {
-      current = { id: hunks.length, start: idx, end: idx + 1, section: isHeading && line.type === 'add' ? line.text.replace(/^#+\s*/, '') : lastHeading, added: 0, removed: 0 };
-      hunks.push(current);
+    // A block that so far only deletes takes its label from the first heading it adds (a renamed heading).
+    if (!current || (heading && current.added === 0)) {
+      const titles = open.map((h) => h.text);
+      const label = { section: titles.at(-1) ?? '(awal dokumen)', trail: titles.slice(0, -1) };
+      if (current) Object.assign(current, label);
+      else hunks.push((current = { id: hunks.length, start: idx, end: idx + 1, ...label, added: 0, removed: 0 }));
     }
     gap = 0;
     current.end = idx + 1;
     if (line.type === 'add') current.added++;
     else current.removed++;
-    if (isHeading && line.type !== 'del') lastHeading = line.text.replace(/^#+\s*/, '');
   });
   return hunks;
 }

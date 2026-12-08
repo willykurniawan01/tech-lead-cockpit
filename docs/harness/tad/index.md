@@ -61,6 +61,8 @@ sequenceDiagram
 | [`src/tad/DraftSidebar.svelte`](file:///Users/ridwan/mine/tech-lead-cockpit/src/tad/DraftSidebar.svelte) | Sidebar Drafts | Daftar seluruh dokumen draft TAD lokal, pencarian draft, pembuatan draft baru, dan penghapusan draft. |
 | [`src/tad/PreviewPane.svelte`](file:///Users/ridwan/mine/tech-lead-cockpit/src/tad/PreviewPane.svelte) | Preview Renderer | Merender preview TAD dengan Markdown parser, highlight code, styling tabel tadgen, dan diagram Mermaid live rendering. |
 | [`src/tad/PublishDialog.svelte`](file:///Users/ridwan/mine/tech-lead-cockpit/src/tad/PublishDialog.svelte) | Dialog Publish | Modal publish ke Confluence: pemilihan Space, Parent Page, judul halaman, opsi Mermaid attachment, perbandingan versi, AI generator Catatan Versi (changelog), dan opsi sinkronisasi Change History dokumen. |
+| [`src/tad/HunkTitle.svelte`](../../../src/tad/HunkTitle.svelte) | Label Blok Perubahan | Judul setiap blok perubahan di Review usulan AI, Perbandingan publish, dan Update PRD: heading di atasnya (`DiffHunk.trail`, mis. `Detail Task › [BACKEND]… - Develop Model X`) di baris kecil, heading blok itu sendiri (`section`, mis. `Model`) tebal di bawahnya. Tanpa jalur ini, sub-heading yang berulang di setiap task (Model, Acceptance Criteria) tidak menunjukkan task mana yang berubah. Jalur lengkap (`hunkPath`) juga dipakai di prompt Refine bagian ini, Catatan Versi, dan ringkasan update PRD. Logikanya di `buildHunks` ([`src/lib/diff.ts`](../../../src/lib/diff.ts)): heading di dalam blok kode tidak dihitung, heading yang dihapus tidak mengubah jalur, heading yang diganti nama memakai nama barunya. |
+| [`src/tad/ChangeReportModal.svelte`](../../../src/tad/ChangeReportModal.svelte) | Laporan Perubahan untuk Developer | Perubahan draft dibanding versi di Confluence, dikelompokkan per task, untuk dikirim ke developer yang mengerjakan task. Dibuka dari **Export → Laporan perubahan (developer)** (draft yang terhubung ke halaman Confluence; halaman dibaca lewat `connector.page`) atau dari tombol **Laporan untuk developer** di tab Perbandingan dialog Publish (setelah Cek target, memakai halaman yang sudah dibaca). Tombol Salin per task, Salin semua, dan Unduh (.md). Logika murni di [`src/lib/tad/change-report.ts`](../../../src/lib/tad/change-report.ts) (`buildChangeReport`, `changeReportText`, `taskChangeText`), test di `change-report.test.ts`. |
 | [`src/tad/RevisionHistoryModal.svelte`](file:///Users/ridwan/mine/tech-lead-cockpit/src/tad/RevisionHistoryModal.svelte) | Riwayat Revisi | Modal untuk melihat riwayat snapshot revisi, komparasi visual line-by-line diff, dan tombol rollback instan. |
 | [`src/tad/JiraTicketsDialog.svelte`](file:///Users/ridwan/mine/tech-lead-cockpit/src/tad/JiraTicketsDialog.svelte) | Generator Tiket Jira | Dialog untuk mengonfirmasi detail task hasil TAD yang akan di-push menjadi tiket Jira, estimasi story point, dan komponen. |
 | [`src/tad/ConfluenceMergeModal.svelte`](file:///Users/ridwan/mine/tech-lead-cockpit/src/tad/ConfluenceMergeModal.svelte) | 3-Way Merge Dialog | Modal resolusi konflik jika versi halaman di Confluence berubah sejak draft dibuat (HTTP 409 conflict). |
@@ -295,6 +297,19 @@ flowchart TD
   ```ts
   connector.generateChangelog(req: ChangelogRequest): Promise<ChangelogResponse>
   ```
+
+---
+
+## 📣 Laporan Perubahan untuk Developer
+
+Setelah TAD diubah (oleh AI atau manual), Tech Lead bisa mengirim ringkasan perubahan ke developer. Patokannya selalu **versi halaman di Confluence**, yaitu versi yang sudah dibaca developer, bukan revisi lokal.
+
+- **Pengelompokan**: baris yang berubah dibandingkan baris per baris. Setiap baris masuk ke task tempatnya berada (heading tepat di bawah `Detail Task`), lalu ke sub-heading di dalam task (`Model`, `Acceptance Criteria`, …; baris sebelum sub-heading pertama masuk "Pembuka task"). Baris yang dihapus memakai struktur heading versi Confluence, baris yang ditambah memakai struktur draft.
+- **Development Scope**: baris tabel scope yang memuat judul task (mis. story point berubah) masuk ke task itu sebagai bagian "Development Scope". Kunci Jira diambil dari tabel scope (`parseScopeTasks`).
+- **Status task**: `berubah`, `baru` (judul hanya ada di draft), atau `dihapus` (judul hanya ada di Confluence). Judul task yang diganti terbaca sebagai satu dihapus dan satu baru.
+- **Bagian umum**: perubahan di luar Detail Task (Architecture, Database, konvensi) dilaporkan sebagai bagian umum untuk semua developer. `Document Information` (termasuk Change History) dilewati.
+- **Format saja tidak dihitung**: perbedaan spasi, escape Markdown, `**`/backtick, dan lebar/padding tabel antara Markdown hasil konversi Confluence dan draft dinormalkan dulu (`lineKey`), jadi tidak muncul sebagai perubahan.
+- **Teks**: maksimal 4 baris contoh per bagian (baris tabel ditulis `a · b · c`, maks. 160 karakter), sisanya "… N baris lain". Teks tanpa format khusus, jadi bisa langsung ditempel ke chat.
 
 ---
 

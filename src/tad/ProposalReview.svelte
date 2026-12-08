@@ -4,12 +4,13 @@
   import Modal from '../components/Modal.svelte';
   import { confirmDialog } from '../components/confirm.svelte';
   import { toasts } from '../components/toast.svelte';
-  import { applyHunks, buildHunks, lineDiff, type DiffHunk } from '../lib/diff';
+  import { applyHunks, buildHunks, hunkPath, lineDiff, type DiffHunk } from '../lib/diff';
   import { trackedHunk } from '../lib/html-diff';
   import { renderPreview } from '../lib/markdown/preview';
   import { loadAiSelection } from '../lib/ai/providers.svelte';
   import { drafts, type Draft } from './drafts.svelte';
   import { startGeneratorJob } from './generator-client';
+  import HunkTitle from './HunkTitle.svelte';
   import PreviewPane from './PreviewPane.svelte';
 
   let { draft, open = $bindable(false) }: { draft: Draft; open: boolean } = $props();
@@ -261,10 +262,10 @@
             <div class="hunk-head">
               <label class="hunk-label">
                 <input type="checkbox" checked={accepted.has(h.id)} onchange={() => toggle(h.id)} />
-                <span class="section">{h.section}</span>
+                <HunkTitle hunk={h} />
               </label>
               {#if t?.formatOnly}<span class="fmt">format saja</span>{/if}
-              <button class="btn btn-ghost btn-xs refine-hunk-btn" type="button" title="Refine khusus bagian ini" onclick={() => refineSection(h.section)}>
+              <button class="btn btn-ghost btn-xs refine-hunk-btn" type="button" title="Refine khusus bagian ini" onclick={() => refineSection(hunkPath(h))}>
                 <Icon name="sparkles" size={11} /> Refine bagian ini
               </button>
               <span class="add">+{h.added}</span>
@@ -287,9 +288,9 @@
             <div class="hunk-head">
               <label class="hunk-label">
                 <input type="checkbox" checked={accepted.has(h.id)} onchange={() => toggle(h.id)} />
-                <span class="section">{h.section}</span>
+                <HunkTitle hunk={h} />
               </label>
-              <button class="btn btn-ghost btn-xs refine-hunk-btn" type="button" title="Refine khusus bagian ini" onclick={() => refineSection(h.section)}>
+              <button class="btn btn-ghost btn-xs refine-hunk-btn" type="button" title="Refine khusus bagian ini" onclick={() => refineSection(hunkPath(h))}>
                 <Icon name="sparkles" size={11} /> Refine bagian ini
               </button>
               <span class="add">+{h.added}</span>
@@ -471,14 +472,6 @@
     border-bottom: 1px solid var(--border);
     cursor: pointer;
     font-size: 13px;
-  }
-  .section {
-    flex: 1;
-    min-width: 0;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .add {
     color: var(--ok);
